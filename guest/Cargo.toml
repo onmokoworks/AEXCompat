@@ -3,12 +3,10 @@ members = [
     "crates/olm-ucrtmath",
     "crates/aex-abi",
     "crates/aex-apple-opencl",
-    "crates/aex-clspv",
     "crates/aex-guest-worker",
     "crates/aex-host-time",
     "crates/aex-host-identity",
     "crates/aex-unicorn-buffer",
-    "crates/aex-wgpu-compute",
 ]
 resolver = "2"
 
