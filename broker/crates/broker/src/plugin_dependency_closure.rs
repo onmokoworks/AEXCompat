@@ -244,10 +244,6 @@ impl ResolvedDependencyClosure {
         &self.dependencies
     }
 
-    pub fn into_dependencies(self) -> Vec<ApprovedImageArtifact> {
-        self.dependencies
-    }
-
     /// Why each sealed dependency entered the closure, in dependency order.
     /// Module audit still classifies all of them as authenticated plug-in-tree
     /// modules; this record explains whether the resolver learned the basename

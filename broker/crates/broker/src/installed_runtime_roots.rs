@@ -349,17 +349,6 @@ pub fn matching_registered_runtime_roots(
     })
 }
 
-/// Restrict runtime lookup to registered install trees that contain a byte-
-/// identical copy of the selected plug-in. This associates a relocated host
-/// copy with its own installer without guessing from vendor names or paths.
-pub fn matching_registered_runtime_roots_for_plugin(
-    plugin: &Path,
-    unresolved_basenames: &[String],
-) -> RegisteredRuntimeLookup {
-    let associated = associated_registered_install_roots(plugin);
-    matching_registered_runtime_roots_by_basename(unresolved_basenames, &associated)
-}
-
 pub fn associated_registered_install_roots(plugin: &Path) -> Vec<PathBuf> {
     registered_runtime_index().associated_install_roots(plugin)
 }

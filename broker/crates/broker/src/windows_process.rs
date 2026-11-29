@@ -1204,25 +1204,6 @@ impl LaunchedIsolatedProcess {
 /// resident worker gets the same broker-created inherited dump pipe as the
 /// one-shot path, retained across the frame loop on the returned process and
 /// finalized when the caller collects it at close (`wait_and_collect`).
-pub fn launch_isolated_session_staged(
-    program: &Path,
-    args: &[String],
-    current_directory: &Path,
-    session: &SessionChildHandles,
-    repository: &Path,
-    launch_environment: &LaunchEnvironment,
-) -> io::Result<LaunchedIsolatedProcess> {
-    launch_isolated_session_staged_with_budget(
-        program,
-        args,
-        current_directory,
-        session,
-        repository,
-        launch_environment,
-        SessionMemoryBudget::Standard,
-    )
-}
-
 pub(crate) fn launch_isolated_session_staged_with_budget(
     program: &Path,
     args: &[String],
