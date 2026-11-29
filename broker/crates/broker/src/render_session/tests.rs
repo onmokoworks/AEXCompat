@@ -1,4 +1,20 @@
-use super::*;
+use super::protocol::{
+    DiagnosticWorldLayout, FrameDone, FrameDoneOutput, FrameReturnMessage,
+    PluginDataEffectSelector, SessionOpenRequest, append_plugin_data_selector_args,
+    session_command,
+};
+use super::session::RenderSession;
+use super::shared_memory::{SECTION_HARD_CAP_BYTES, SLOT_ALIGNMENT, SessionGeometry, depth_code};
+use super::validation::{
+    CloseReportInvariant, MAX_RESIZE_DIMENSION, admissible_return_message, final_report_clean,
+    is_fatal_session_error, propagate_world_reclamation, valid_dependency_basename,
+    validate_abandoned_smart_untouched_close, validate_close_report, validate_final_report,
+};
+use super::{FinalReportValidation, discovery};
+use crate::image_render::{MAX_DIMENSION, RenderGpuBackend, RenderPixelFormat};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::Duration;
 
 #[test]
 fn route_mismatch_requires_smart_error_and_non_smart_flags() {
