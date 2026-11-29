@@ -1,4 +1,5 @@
 #include "worker_pf_world_transform_runtime.hpp"
+#include "worker_pf_world_transform_selftests.hpp"
 #include "worker_extended_diag.hpp"
 #include "worker_world_safety.hpp"
 

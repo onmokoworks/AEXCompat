@@ -272,7 +272,7 @@ void attach_facade(void* world, int32_t pixel_format) {
 // scopes both live in `worker_classic_render_runtime` (the smart route borrows
 // one of them by reference) and both enclose the selector `__try` in
 // `worker_selector_dispatch` rather than sitting inside it, and every other
-// construction site - `worker_flt_blur_suite`, `worker_pf_world_transform_runtime`,
+// construction site - `worker_flt_blur_suite`, `worker_pf_world_transform_selftests`,
 // `worker_smart_setup`, `worker_pf_path_selftests`, `l2_main_entry.inc`, and
 // `tests/native/worker_cross_thread_dispatch_world_selftest.cpp` - is in a
 // self-test entry point (`verify_*`, `flt_blur::selftest`, or a test `main`).
