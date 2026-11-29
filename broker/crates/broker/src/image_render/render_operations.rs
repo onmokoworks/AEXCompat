@@ -19,8 +19,6 @@ use super::{
     InteractiveParameter, ParameterAnimation, RenderArtifactKind, RenderPixelFormat,
     parameter_animation_sidecar_json,
 };
-use crate::host_core::descriptor_manifest::load as load_manifest;
-use crate::host_core::parameter::{ValidatedAssignments, apply_defaults, encode_worker_payload};
 use crate::runtime_module_policy::{RuntimeBackend, RuntimeModulePolicy};
 use crate::secure_image_dispatch::{ApprovedImageArtifact, WorkerKind};
 use serde_json::{Value, json};
@@ -29,86 +27,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-#[cfg(windows)]
-/// Render the approved ScatterMap fixture through the session-only transport.
-///
-/// The explicit name is intentional: this is not a generic AEX path and must
-/// not be confused with the deleted worker `--render-image` argv command.
-pub fn render_scattermap_fixture(
-    repository: &Path,
-    plugin_id: &str,
-    input_path: &Path,
-    output_path: &Path,
-) -> io::Result<Value> {
-    if plugin_id != "scattermap" {
-        return Err(invalid(
-            "image rendering currently supports only scattermap",
-        ));
-    }
-    let profile =
-        crate::fixture_profiles::find(plugin_id).ok_or_else(|| invalid("unknown profile"))?;
-    let worker = profile
-        .classic_worker
-        .ok_or_else(|| invalid("classic render is unavailable"))?;
-    let approved = crate::render::secure_entry(repository, plugin_id)?;
-    if approved.worker_path != repository.join(worker.executable) {
-        return Err(invalid(
-            "approved render worker differs from registered worker",
-        ));
-    }
-    let plugin_path = approved.main.source.clone();
-    let plugin_sha256 = approved
-        .main
-        .expected_sha256
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let dependencies = approved
-        .dependencies
-        .iter()
-        .map(|entry| ApprovedImageArtifact {
-            path: entry.source.clone(),
-            expected_sha256: entry.expected_sha256,
-            expected_size: entry.expected_size,
-        })
-        .collect::<Vec<_>>();
-    let manifest = load_manifest(repository, plugin_id, profile.descriptor_manifest)?;
-    if !manifest.plugin_sha256.eq_ignore_ascii_case(&plugin_sha256) {
-        return Err(invalid("descriptor and approved artifact digests differ"));
-    }
-    let payload = encode_worker_payload(
-        &manifest.profile,
-        &apply_defaults(&manifest.profile, &ValidatedAssignments::new()),
-    )
-    .map_err(invalid)?;
-    render_with_artifact(
-        repository,
-        plugin_id,
-        &plugin_path,
-        &plugin_sha256,
-        approved.timeout_ms,
-        input_path,
-        output_path,
-        Some(payload),
-        None,
-        None,
-        RenderTiming::default(),
-        false,
-        RenderPixelFormat::Argb8,
-        RenderGpuBackend::Auto,
-        None,
-        None,
-        None,
-        None,
-        dependencies,
-        Vec::new(),
-        None,
-        false,
-        None,
-        None,
-    )
-}
 
 #[cfg(windows)]
 pub fn render_experimental_image(

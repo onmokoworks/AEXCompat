@@ -33,9 +33,7 @@ NATIVE_BROKER_TARGETS = {
 }
 NATIVE_HARNESS_TARGETS = {"artifact_cli", "independent_cases_cli", "many_parameters_cli"}
 INDEPENDENT_BROKER_TARGETS = {
-    "cli_operation_aliases",
     "cuda_compute_probe",
-    "descriptor_manifest",
     "gpu_platform_collector",
     "gpu_report_schema",
     "gpu_runtime_policy_generator",

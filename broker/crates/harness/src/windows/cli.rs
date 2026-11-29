@@ -204,12 +204,6 @@ fn cli_contract() -> serde_json::Value {
                 "result": "parameter-inspection-json"
             },
             {
-                "name": "--render-scattermap-fixture",
-                "argv": ["--render-scattermap-fixture", "<input-image>", "<output-image>"],
-                "result": "session-render-report-json",
-                "note": "Approved ScatterMap fixture only; this is not a generic AEX path."
-            },
-            {
                 "name": "--inspect-experimental-with-deps",
                 "argv": ["--inspect-experimental-with-deps", "<aex>", "<dependency-root>..."],
                 "result": "parameter-inspection-and-dependency-closure-json"
@@ -569,7 +563,7 @@ fn required_plugin_parameters(
 
 fn print_cli_help() {
     println!(
-        "aexcompat-harness\n\nUse --print-cli-contract for machine-readable command metadata. Prefix any command with --headless for agent/CI use.\n\nCommon commands:\n  --render-request-batch <manifest.json>\n  --inspect-experimental <aex>\n  --inspect-experimental-with-deps <aex> <dependency-root>...\n  --inspect-experimental-dependencies <aex> <all|missing>\n  --render-scattermap-fixture <input-image> <output-image>\n  --render-experimental-request <aex> <input> <output> <debug-request.json>\n  --render-experimental-session <aex> <input> <output> <pixel-format> <classic|smart> <current-time> <total-time> <time-scale>\n  --render-experimental-smart-32-gpu-auto-policy <aex> <input> <output> opencl\n  --render-differential <aex> <input> <pixel-format> <classic|smart> <current-time> <total-time> <time-scale>\n  --render-performance-diagnostics <aex> <classic|smart> <argb8|argb16|argb32f>\n\nSuccessful commands write JSON to stdout. Failures write diagnostics to stderr and return a nonzero exit code. Unknown or malformed arguments open the GUI by default; --headless reports a structured CLI failure and exits 64."
+        "aexcompat-harness\n\nUse --print-cli-contract for machine-readable command metadata. Prefix any command with --headless for agent/CI use.\n\nCommon commands:\n  --render-request-batch <manifest.json>\n  --inspect-experimental <aex>\n  --inspect-experimental-with-deps <aex> <dependency-root>...\n  --inspect-experimental-dependencies <aex> <all|missing>\n  --render-experimental-request <aex> <input> <output> <debug-request.json>\n  --render-experimental-session <aex> <input> <output> <pixel-format> <classic|smart> <current-time> <total-time> <time-scale>\n  --render-experimental-smart-32-gpu-auto-policy <aex> <input> <output> opencl\n  --render-differential <aex> <input> <pixel-format> <classic|smart> <current-time> <total-time> <time-scale>\n  --render-performance-diagnostics <aex> <classic|smart> <argb8|argb16|argb32f>\n\nSuccessful commands write JSON to stdout. Failures write diagnostics to stderr and return a nonzero exit code. Unknown or malformed arguments open the GUI by default; --headless reports a structured CLI failure and exits 64."
     );
 }
 
@@ -800,22 +794,6 @@ pub(super) fn run() -> eframe::Result {
                 &animations,
                 timing,
             );
-        match report {
-            Ok(value) => println!("{}", serde_json::to_string_pretty(&value).unwrap()),
-            Err(error) => {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
-        return Ok(());
-    }
-    if args.len() == 4 && args[1] == "--render-scattermap-fixture" {
-        let report = aexcompat_broker::image_render::render_scattermap_fixture(
-            &repository,
-            "scattermap",
-            Path::new(&args[2]),
-            Path::new(&args[3]),
-        );
         match report {
             Ok(value) => println!("{}", serde_json::to_string_pretty(&value).unwrap()),
             Err(error) => {

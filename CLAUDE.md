@@ -23,9 +23,8 @@ and bounded image input/output are now the main implementation path.
   contain and instead decides results by wall-clock — under the former sealed
   staging route, a plug-in still mapping its dependency closure was reported
   as "timed out" and that verdict was cached (issue #354). Deadlines stay where
-  a caller cannot wait: the interactive render session's frame deadline, the
-  selection files' per-plug-in timeouts, and the broker's own probe workers in
-  `selftest`. A worker that blocks on a
+  a caller cannot wait: the interactive render session's frame deadline and the
+  broker's own probe workers in `selftest`. A worker that blocks on a
   modal dialog is a UI-containment problem (issue #351), not a reason to
   reintroduce a discovery deadline.
 - Evidence is a recording depth, not an execution tier. Provenance for the
@@ -63,11 +62,10 @@ and bounded image input/output are now the main implementation path.
   identities with #733, and the per-frame output hash became an extent
   cross-check in #690. The unused `l1` route was deleted in #732. Native AEX
   dispatch moved to real-path, in-place loading in #751; GPU sessions followed
-  in #815, and #816 removed sealed plug-in staging. The
-  `l2`/`render*`/`smart*`/`render_request` CLI routes still read selection files
-  that name the plug-in, dependencies, worker, and timeout, but those files are
-  not approval receipts or identity gates. Keep the always-on floor and the
-  record of what actually loaded; do not add a new enforcement tier.
+  in #815, and #816 removed sealed plug-in staging. The obsolete
+  `l2`/`render*`/`smart*`/`render_request` selection-file CLI routes were
+  removed in #1896. Keep the always-on floor and the record of what actually
+  loaded; do not add a new enforcement tier.
 - Keep `imports/` as frozen provenance. Do not redistribute Adobe SDK headers
   or source; the SDK selected by `AFTER_EFFECTS_SDK_ROOT` is an external ABI
   verification and fixture-build input only.
@@ -236,12 +234,9 @@ cargo check --manifest-path bridges\aviutl2-multifilter\Cargo.toml --all-targets
 ```
 
 Format-check every tracked `.rs`, not `cargo fmt --check`. `cargo fmt` collects
-files by following `mod` declarations, so it never reaches anything pulled in
-with `include!` — `guest/crates/aex-guest-worker/src/x64.rs` takes 17 files that
-way and `bridges/aviutl2-multifilter/src/lib.rs` another 3. `cargo fmt --check`
-returned clean on every workspace while 7 of those 20 files were unformatted in
-`main`, and touching one of them then failed CI on the pre-existing diffs
-(issue #1460). CI runs the same whole-tree check, which takes about 3 seconds.
+files by following `mod` declarations, so it misses files pulled in with
+`include!` or outside the checked workspace (issue #1460). CI runs the same
+whole-tree check, which takes about 3 seconds.
 
 Some runtime and oracle gates additionally require locally built workers, the
 After Effects SDK, approved AEX fixtures, a matching GPU driver, or AE itself.

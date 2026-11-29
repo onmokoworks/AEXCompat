@@ -100,7 +100,7 @@ pub use render_operations::{
     render_experimental_image_with_auto_opencl_policy,
     render_experimental_image_with_parameter_animation,
     render_experimental_image_with_timed_layers, render_experimental_smart_image,
-    render_experimental_smart_image_at_time, render_scattermap_fixture,
+    render_experimental_smart_image_at_time,
 };
 #[cfg(debug_assertions)]
 pub use session::FORCE_SESSION_FALLBACK_ENV;
