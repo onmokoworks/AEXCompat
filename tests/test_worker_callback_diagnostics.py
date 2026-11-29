@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from _compile_cache import compile_and_link
+from _compile_cache import compile_and_link, minihost_include_args
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +21,7 @@ def test_smartfx_callback_results_and_denial_reasons_are_reportable_on_mac(tmp_p
         compiler,
         [
             ROOT / "tests" / "native" / "worker_callback_diagnostics_selftest.cpp",
-            ROOT / "minihost" / "src" / "worker_smart_runtime.cpp",
+            ROOT / "minihost" / "src" / "smart" / "worker_smart_runtime.cpp",
         ],
         executable,
         compile_args=(
@@ -32,8 +32,7 @@ def test_smartfx_callback_results_and_denial_reasons_are_reportable_on_mac(tmp_p
             # these for every target; this ad-hoc command has to as well.
             "-DNOMINMAX",
             "-DWIN32_LEAN_AND_MEAN",
-            "-I",
-            str(ROOT / "minihost" / "src"),
+            *minihost_include_args(ROOT),
         ),
         cwd=ROOT,
     )

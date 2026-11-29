@@ -24,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from _compile_cache import portable_cxx_flags
+from _compile_cache import minihost_include_args, portable_cxx_flags
 from _native_selftest import ROOT, candidates, locate_optional
 
 NAME = "worker_pf_sampling_wiring_selftest.exe"
@@ -41,10 +41,9 @@ def build_portable_selftest(tmp_path: Path) -> Path:
             *portable_cxx_flags(),
             "-D__cdecl=",
             "-Dstrnlen_s=strnlen",
-            "-I",
-            str(ROOT / "minihost" / "src"),
+            *minihost_include_args(ROOT),
             str(ROOT / "tests" / "native" / "worker_pf_sampling_wiring_selftest.cpp"),
-            str(ROOT / "minihost" / "src" / "worker_pf_sampling_runtime.cpp"),
+            str(ROOT / "minihost" / "src" / "pf" / "worker_pf_sampling_runtime.cpp"),
             str(ROOT / "minihost" / "src" / "worker_effect_bootstrap.cpp"),
             "-o",
             str(output),

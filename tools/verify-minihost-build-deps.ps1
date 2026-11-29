@@ -75,8 +75,13 @@ $sourceRoot = Join-Path $repoRoot 'minihost\src'
 $checked = 0
 $vacuous = New-Object System.Collections.Generic.List[string]
 foreach ($out in $records.Keys) {
-    if ($out -notmatch '([^\\/]+\.cpp)\.obj$') { continue }
-    $source = Join-Path $sourceRoot $matches[1]
+    if ($out -match '(?:^|[\\/])src[\\/](?<rel>(?:[^\\/]+[\\/])*[^\\/]+\.cpp)\.obj$') {
+        $source = Join-Path $sourceRoot $matches['rel']
+    } elseif ($out -match '(?<rel>[^\\/]+\.cpp)\.obj$') {
+        $source = Join-Path $sourceRoot $matches['rel']
+    } else {
+        continue
+    }
     if (-not (Test-Path -LiteralPath $source)) { continue }
     # Only units that include a project header can be judged: one including
     # nothing but <system> headers legitimately records no dependency.

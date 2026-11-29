@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from _compile_cache import minihost_include_args
 from _msvc_compile import compile_driver
 from test_suite_entry_utility13 import HEADERS, _msvc_vcvars
 
@@ -67,7 +68,8 @@ static_assert(std::is_same_v<decltype(AEGP_RenderQueueSuite1::AEGP_GetRenderQueu
     batch.write_text(
         f'@call "{vcvars}" >nul\n'
         f'@{compile_driver()} /nologo /std:c++17 /DWIN32 /D_WINDOWS /c '
-        f'/I"{HEADERS}" /I"{HEADERS / "SP"}" /I"{ROOT / "minihost/src"}" '
+        f'/I"{HEADERS}" /I"{HEADERS / "SP"}" '
+        f'{" ".join(minihost_include_args(ROOT, style="msvc"))} '
         f'/Fo"{obj}" "{cpp}"\n', encoding="ascii",
     )
     subprocess.run(["cmd", "/d", "/c", str(batch)], check=True, timeout=120)

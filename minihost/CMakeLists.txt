@@ -205,157 +205,195 @@ target_include_directories(aexcompat_trace_writer PUBLIC
   ../instruments/common
 )
 
-set(AEXCOMPAT_WORKER_RUNTIME_CORE_SOURCES
-    src/gpu_cuda_backend.cpp
-    src/gpu_directx_backend.cpp
-    src/gpu_device_info_registry.cpp
-    src/gpu_memory_world_transport.cpp
-    src/gpu_opencl_backend.cpp
-    src/host_audio_runtime.cpp
+set(AEXCOMPAT_MINIHOST_INCLUDE_DIRS
+    src
+    src/aegp
+    src/pf
+    src/smart
+    src/gpu
+    src/render
+    src/params
+    src/suites
+    src/l2)
+
+set(AEXCOMPAT_MINIHOST_CORE_SOURCES
     src/aex_string_table_impl.cpp
-    src/extended_inter_memory.cpp
     src/l2_cli_dispatch.cpp
-    src/l2_mode_execution.cpp
     src/l2_main.cpp
-    src/worker_l2_discovery_session.cpp
-    src/worker_l2_entrypoint.cpp
-    src/worker_l2_render_runners.cpp
-    src/worker_l2_callback_selftests.cpp
     src/native_stdout_guard.cpp
-    src/parameter_animation_transport.cpp
-    src/worker_parameter_runtime.cpp
-    src/worker_parameter_selftests.cpp
-    src/worker_parameter_selftest_routing.cpp
-    src/worker_pf_color_selftests.cpp
-    src/worker_parameter_execution.cpp
-    src/worker_parameter_default_selftest.cpp
-    src/worker_memory_fill_selftest.cpp
-    src/worker_ui_event_execution.cpp
-    src/pf_cache_on_load_suite.cpp
-    src/render_lifecycle.cpp
-    src/render_pixel_buffer.cpp
-    src/render_pixel_transport.cpp
-    src/render_subsystem.cpp
     src/runtime_module_audit.cpp
     src/strict_json.cpp
-    src/suite_lease_tracker.cpp
-    src/worker_selector_dispatch.cpp
-    src/worker_suite_call_slot_probe.cpp
-    src/worker_suite_registry.cpp
-    src/worker_flt_blur_suite.cpp
-    src/worker_pf_private_callbacks.cpp
-    src/worker_aefx_ace_suite.cpp
-    src/worker_pf_private_effect_suite.cpp
-    src/worker_runtime_admission.cpp
-    src/worker_entry_admission.cpp
-    src/worker_session.cpp
-    src/worker_selftest_dispatch.cpp
-    src/worker_fixed_selftest_routing.cpp
-    src/worker_custom_selftest_routing.cpp
-    src/worker_host_guard_selftests.cpp
-    src/worker_openmp_policy.cpp
-    src/worker_aegp_compute_cache.cpp
-    src/worker_aegp_utility_suite.cpp
-    src/worker_aegp_render_queue_suite.cpp
-    src/worker_aegp_persistent_data_suite.cpp
-    src/worker_pf_pixel_data_suite.cpp
-    src/worker_pf_world_suite.cpp
-    src/worker_pf_pixel_format_registry.cpp
-    src/worker_pf_param_suites.cpp
-    src/worker_aegp_pf_interface_suite.cpp
-    src/worker_bee_scene_facade.cpp
-    src/worker_pf_progress_info.cpp
-    src/worker_pf_world_facade.cpp
-    src/worker_aegp_command_suites.cpp
-    src/worker_mask_suite_tables.cpp
-    src/worker_l2_render_abi.cpp
-    src/worker_classic_report.cpp
-    src/worker_smart_report.cpp
-    src/worker_smart_runtime.cpp
-    src/worker_smart_execution.cpp
-    src/worker_smart_setup.cpp
-    src/worker_smart_dispatch.cpp
-    src/worker_smart_finalize.cpp
-    src/worker_smart_finalize_selftest.cpp
-    src/worker_smart_render_runtime.cpp
-    src/worker_mask_runtime.cpp
-    src/worker_mask_selftests.cpp
-    src/worker_minidump_runtime.cpp
-    src/worker_pf_helper_runtime.cpp
-    src/worker_mask_runtime_callbacks.cpp
-    src/worker_pf_gaussian_kernel.cpp
-    src/worker_pf_path_runtime.cpp
-    src/worker_pf_path_selftests.cpp
-    src/worker_aegp_render_options.cpp
-    src/worker_aegp_render_selftests.cpp
-      src/worker_aegp_async_layer_runtime.cpp
-      src/worker_aegp_staged_item_runtime.cpp
-      src/worker_aegp_external_render_runtime.cpp
-      src/worker_aegp_layer_render_runtime.cpp
-      src/worker_aegp_item_render_runtime.cpp
-    src/worker_aegp_world_selftests.cpp
-    src/worker_aegp_init_runtime.cpp
-    src/worker_aegp_init_execution.cpp
-    src/worker_aegp_entry_guard.cpp
-    src/worker_aegp_init_orchestration.cpp
-    src/worker_aegp_init_report.cpp
-    src/worker_ui_event_report.cpp
-    src/worker_system_sound_suppression.cpp
-    src/worker_audio_execution.cpp
-    src/worker_drawbot_runtime.cpp
-    src/worker_param_checkout_runtime.cpp
-    src/worker_classic_render_runtime.cpp
-    src/worker_host_suite_wiring.cpp
-    src/worker_l2_shared_helpers.cpp
-    src/worker_l2_payload_parsers.cpp
-    src/worker_early_mode_bridge.cpp
-    src/worker_entry_wiring.cpp
-    src/worker_entry_bootstrap.cpp
-    src/worker_effect_bootstrap.cpp
-    src/worker_aegp_timeline_probe.cpp
-    src/worker_aegp_scene_model.cpp
-    src/worker_aegp_scene_transaction.cpp
-    src/worker_aegp_scene.cpp
-    src/worker_aegp_scene_runtime.cpp
-    src/worker_aegp_scene_selftests.cpp
     src/worker_active_plugin_context.cpp
-    src/worker_aegp_host_selftests.cpp
-    src/worker_aegp_compat_selftests.cpp
-    src/worker_classic_runtime.cpp
-    src/worker_classic_execution.cpp
-    src/worker_color_settings_runtime.cpp
-    src/worker_color_settings_selftests.cpp
-    src/worker_compute_cache_suite.cpp
-    src/worker_handle_runtime.cpp
-    src/worker_host_suite_router.cpp
-    src/worker_host_suite_catalog.cpp
-    src/worker_dynamic_suite_registry.cpp
-    src/worker_companion_manifest.cpp
-    src/worker_companion_runtime.cpp
-    src/worker_cor_ace_profile.cpp
-    src/worker_pf_suites.cpp
-    src/worker_pf_sampling_runtime.cpp
-    src/worker_pf_effect_sequence_selftests.cpp
-    src/worker_pf_world_transform_runtime.cpp
-    src/worker_pf_world_transform_selftests.cpp
-    src/worker_pf_adv_time_suite.cpp
-    src/worker_pf_ansi_runtime.cpp
-    src/worker_pf_ae_channel_runtime.cpp
-    src/worker_pf_state_runtime.cpp
-    src/worker_report.cpp
-    src/worker_cluster_effect_state.cpp
-    src/worker_cluster_manifest.cpp
-    src/worker_request_parser.cpp
-    src/worker_render_session.cpp
-    src/worker_audio_session.cpp
+    src/worker_early_mode_bridge.cpp
+    src/worker_effect_bootstrap.cpp
+    src/worker_entry_admission.cpp
+    src/worker_entry_bootstrap.cpp
+    src/worker_entry_wiring.cpp
+    src/worker_fixed_selftest_routing.cpp
     src/worker_invocation_orchestration.cpp
-    src/worker_render_report.cpp
-    src/worker_render_receipts.cpp
-    src/worker_suite_abi.cpp
-    src/worker_world_registry.cpp
-    src/worker_world_safety.cpp)
+    src/worker_minidump_runtime.cpp
+    src/worker_openmp_policy.cpp
+    src/worker_report.cpp
+    src/worker_request_parser.cpp
+    src/worker_runtime_admission.cpp
+    src/worker_selector_dispatch.cpp
+    src/worker_selftest_dispatch.cpp
+    src/worker_session.cpp
+    src/worker_system_sound_suppression.cpp)
 
-set_source_files_properties(src/worker_aegp_compute_cache.cpp
+set(AEXCOMPAT_MINIHOST_AEGP_SOURCES
+    src/aegp/worker_aegp_async_layer_runtime.cpp
+    src/aegp/worker_aegp_command_suites.cpp
+    src/aegp/worker_aegp_compat_selftests.cpp
+    src/aegp/worker_aegp_compute_cache.cpp
+    src/aegp/worker_aegp_entry_guard.cpp
+    src/aegp/worker_aegp_external_render_runtime.cpp
+    src/aegp/worker_aegp_host_selftests.cpp
+    src/aegp/worker_aegp_init_execution.cpp
+    src/aegp/worker_aegp_init_orchestration.cpp
+    src/aegp/worker_aegp_init_report.cpp
+    src/aegp/worker_aegp_init_runtime.cpp
+    src/aegp/worker_aegp_item_render_runtime.cpp
+    src/aegp/worker_aegp_layer_render_runtime.cpp
+    src/aegp/worker_aegp_persistent_data_suite.cpp
+    src/aegp/worker_aegp_pf_interface_suite.cpp
+    src/aegp/worker_aegp_render_options.cpp
+    src/aegp/worker_aegp_render_queue_suite.cpp
+    src/aegp/worker_aegp_render_selftests.cpp
+    src/aegp/worker_aegp_scene.cpp
+    src/aegp/worker_aegp_scene_model.cpp
+    src/aegp/worker_aegp_scene_runtime.cpp
+    src/aegp/worker_aegp_scene_selftests.cpp
+    src/aegp/worker_aegp_scene_transaction.cpp
+    src/aegp/worker_aegp_staged_item_runtime.cpp
+    src/aegp/worker_aegp_timeline_probe.cpp
+    src/aegp/worker_aegp_utility_suite.cpp
+    src/aegp/worker_aegp_world_selftests.cpp)
+
+set(AEXCOMPAT_MINIHOST_PF_SOURCES
+    src/pf/pf_cache_on_load_suite.cpp
+    src/pf/worker_pf_adv_time_suite.cpp
+    src/pf/worker_pf_ae_channel_runtime.cpp
+    src/pf/worker_pf_ansi_runtime.cpp
+    src/pf/worker_pf_color_selftests.cpp
+    src/pf/worker_pf_effect_sequence_selftests.cpp
+    src/pf/worker_pf_gaussian_kernel.cpp
+    src/pf/worker_pf_helper_runtime.cpp
+    src/pf/worker_pf_param_suites.cpp
+    src/pf/worker_pf_path_runtime.cpp
+    src/pf/worker_pf_path_selftests.cpp
+    src/pf/worker_pf_pixel_data_suite.cpp
+    src/pf/worker_pf_pixel_format_registry.cpp
+    src/pf/worker_pf_private_callbacks.cpp
+    src/pf/worker_pf_private_effect_suite.cpp
+    src/pf/worker_pf_progress_info.cpp
+    src/pf/worker_pf_sampling_runtime.cpp
+    src/pf/worker_pf_state_runtime.cpp
+    src/pf/worker_pf_suites.cpp
+    src/pf/worker_pf_world_facade.cpp
+    src/pf/worker_pf_world_suite.cpp
+    src/pf/worker_pf_world_transform_runtime.cpp
+    src/pf/worker_pf_world_transform_selftests.cpp)
+
+set(AEXCOMPAT_MINIHOST_SMART_SOURCES
+    src/smart/worker_smart_dispatch.cpp
+    src/smart/worker_smart_execution.cpp
+    src/smart/worker_smart_finalize.cpp
+    src/smart/worker_smart_finalize_selftest.cpp
+    src/smart/worker_smart_render_runtime.cpp
+    src/smart/worker_smart_report.cpp
+    src/smart/worker_smart_runtime.cpp
+    src/smart/worker_smart_setup.cpp)
+
+set(AEXCOMPAT_MINIHOST_GPU_SOURCES
+    src/gpu/gpu_cuda_backend.cpp
+    src/gpu/gpu_device_info_registry.cpp
+    src/gpu/gpu_directx_backend.cpp
+    src/gpu/gpu_memory_world_transport.cpp
+    src/gpu/gpu_opencl_backend.cpp)
+
+set(AEXCOMPAT_MINIHOST_RENDER_SOURCES
+    src/render/render_lifecycle.cpp
+    src/render/render_pixel_buffer.cpp
+    src/render/render_pixel_transport.cpp
+    src/render/render_subsystem.cpp
+    src/render/worker_audio_execution.cpp
+    src/render/worker_audio_session.cpp
+    src/render/worker_classic_execution.cpp
+    src/render/worker_classic_render_runtime.cpp
+    src/render/worker_classic_report.cpp
+    src/render/worker_classic_runtime.cpp
+    src/render/worker_color_settings_runtime.cpp
+    src/render/worker_color_settings_selftests.cpp
+    src/render/worker_mask_runtime.cpp
+    src/render/worker_mask_runtime_callbacks.cpp
+    src/render/worker_mask_selftests.cpp
+    src/render/worker_mask_suite_tables.cpp
+    src/render/worker_render_receipts.cpp
+    src/render/worker_render_report.cpp
+    src/render/worker_render_session.cpp
+    src/render/worker_world_registry.cpp
+    src/render/worker_world_safety.cpp)
+
+set(AEXCOMPAT_MINIHOST_PARAMS_SOURCES
+    src/params/parameter_animation_transport.cpp
+    src/params/worker_custom_selftest_routing.cpp
+    src/params/worker_param_checkout_runtime.cpp
+    src/params/worker_parameter_default_selftest.cpp
+    src/params/worker_parameter_execution.cpp
+    src/params/worker_parameter_runtime.cpp
+    src/params/worker_parameter_selftest_routing.cpp
+    src/params/worker_parameter_selftests.cpp
+    src/params/worker_ui_event_execution.cpp
+    src/params/worker_ui_event_report.cpp)
+
+set(AEXCOMPAT_MINIHOST_SUITES_SOURCES
+    src/suites/extended_inter_memory.cpp
+    src/suites/host_audio_runtime.cpp
+    src/suites/suite_lease_tracker.cpp
+    src/suites/worker_aefx_ace_suite.cpp
+    src/suites/worker_bee_scene_facade.cpp
+    src/suites/worker_cluster_effect_state.cpp
+    src/suites/worker_cluster_manifest.cpp
+    src/suites/worker_companion_manifest.cpp
+    src/suites/worker_companion_runtime.cpp
+    src/suites/worker_compute_cache_suite.cpp
+    src/suites/worker_cor_ace_profile.cpp
+    src/suites/worker_drawbot_runtime.cpp
+    src/suites/worker_dynamic_suite_registry.cpp
+    src/suites/worker_flt_blur_suite.cpp
+    src/suites/worker_handle_runtime.cpp
+    src/suites/worker_host_guard_selftests.cpp
+    src/suites/worker_host_suite_catalog.cpp
+    src/suites/worker_host_suite_router.cpp
+    src/suites/worker_host_suite_wiring.cpp
+    src/suites/worker_memory_fill_selftest.cpp
+    src/suites/worker_suite_abi.cpp
+    src/suites/worker_suite_call_slot_probe.cpp
+    src/suites/worker_suite_registry.cpp)
+
+set(AEXCOMPAT_MINIHOST_L2_SOURCES
+    src/l2/l2_mode_execution.cpp
+    src/l2/worker_l2_callback_selftests.cpp
+    src/l2/worker_l2_discovery_session.cpp
+    src/l2/worker_l2_entrypoint.cpp
+    src/l2/worker_l2_payload_parsers.cpp
+    src/l2/worker_l2_render_abi.cpp
+    src/l2/worker_l2_render_runners.cpp
+    src/l2/worker_l2_shared_helpers.cpp)
+
+set(AEXCOMPAT_WORKER_RUNTIME_CORE_SOURCES
+    ${AEXCOMPAT_MINIHOST_CORE_SOURCES}
+    ${AEXCOMPAT_MINIHOST_AEGP_SOURCES}
+    ${AEXCOMPAT_MINIHOST_PF_SOURCES}
+    ${AEXCOMPAT_MINIHOST_SMART_SOURCES}
+    ${AEXCOMPAT_MINIHOST_GPU_SOURCES}
+    ${AEXCOMPAT_MINIHOST_RENDER_SOURCES}
+    ${AEXCOMPAT_MINIHOST_PARAMS_SOURCES}
+    ${AEXCOMPAT_MINIHOST_SUITES_SOURCES}
+    ${AEXCOMPAT_MINIHOST_L2_SOURCES})
+
+set_source_files_properties(src/aegp/worker_aegp_compute_cache.cpp
   PROPERTIES COMPILE_OPTIONS "/EHsc")
 set_source_files_properties(src/l2_main.cpp PROPERTIES OBJECT_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/l2_main_support.inc;${CMAKE_CURRENT_SOURCE_DIR}/src/l2_main_entry.inc")
@@ -386,7 +424,9 @@ add_library(aex_worker_runtime_core OBJECT
 target_compile_features(aex_worker_runtime_core PRIVATE cxx_std_17)
 # Where the configured provenance header lands. Object-library sources are all
 # linked into every worker, so each one carries the marker.
-target_include_directories(aex_worker_runtime_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(aex_worker_runtime_core PRIVATE
+  "${CMAKE_CURRENT_BINARY_DIR}"
+  ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 target_compile_definitions(aex_worker_runtime_core PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX AEXCOMPAT_COMPILE_AEGP_SCENE_CALLBACKS=1)
 target_link_libraries(aex_worker_runtime_core PRIVATE aexcompat_trace_writer)
 
@@ -418,10 +458,11 @@ add_library(worker_discovery_handle_fixture MODULE
   ../tests/native/worker_discovery_handle_fixture.cpp
   ../tests/native/worker_discovery_handle_fixture.rc)
 target_compile_features(worker_discovery_handle_fixture PRIVATE cxx_std_17)
-target_include_directories(worker_discovery_handle_fixture PRIVATE src)
+target_include_directories(worker_discovery_handle_fixture PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 set_target_properties(worker_discovery_handle_fixture PROPERTIES PREFIX "" SUFFIX ".aex")
 add_dependencies(aex_worker worker_discovery_handle_fixture)
 target_compile_features(aex_worker PRIVATE cxx_std_17)
+target_include_directories(aex_worker PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 target_compile_definitions(aex_worker PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(aex_worker PRIVATE bcrypt aexcompat_trace_writer)
 
@@ -440,7 +481,7 @@ function(aexcompat_add_native_selftest target_name source_file)
   endif()
   add_executable(${target_name} "${source_file}" ${ARG_EXTRA_SOURCES})
   target_compile_features(${target_name} PRIVATE cxx_std_17)
-  target_include_directories(${target_name} PRIVATE src ${ARG_INCLUDE_DIRS})
+  target_include_directories(${target_name} PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS} ${ARG_INCLUDE_DIRS})
   if(NOT ARG_NO_WIN32_DEFS)
     target_compile_definitions(${target_name} PRIVATE
       UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -492,13 +533,13 @@ add_library(worker_session_detach_fixture SHARED
 add_library(worker_independent_case_fixture MODULE
   ../tests/native/worker_independent_case_fixture.cpp
   ../tests/native/worker_discovery_handle_fixture.rc)
-target_include_directories(worker_independent_case_fixture PRIVATE src)
+target_include_directories(worker_independent_case_fixture PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 target_compile_features(worker_independent_case_fixture PRIVATE cxx_std_17)
 set_target_properties(worker_independent_case_fixture PROPERTIES PREFIX "" SUFFIX ".aex")
 add_library(worker_independent_smart_fixture MODULE
   ../tests/native/worker_independent_case_fixture.cpp
   ../tests/native/worker_discovery_handle_fixture.rc)
-target_include_directories(worker_independent_smart_fixture PRIVATE src)
+target_include_directories(worker_independent_smart_fixture PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 target_compile_features(worker_independent_smart_fixture PRIVATE cxx_std_17)
 target_compile_definitions(worker_independent_smart_fixture PRIVATE INDEPENDENT_SMART_FIXTURE)
 set_target_properties(worker_independent_smart_fixture PROPERTIES PREFIX "" SUFFIX ".aex")
@@ -628,23 +669,23 @@ foreach(count 1025 1623 4096 4097)
   add_library(worker_many_parameters_${count} MODULE
     ../tests/native/worker_many_parameters_fixture.cpp
     ../tests/native/worker_discovery_handle_fixture.rc)
-  target_include_directories(worker_many_parameters_${count} PRIVATE src)
+  target_include_directories(worker_many_parameters_${count} PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
   target_compile_features(worker_many_parameters_${count} PRIVATE cxx_std_17)
   target_compile_definitions(worker_many_parameters_${count} PRIVATE MANY_PARAMETER_COUNT=${count})
   set_target_properties(worker_many_parameters_${count} PROPERTIES PREFIX "" SUFFIX ".aex")
 endforeach()
 
 add_library(worker_declared_defaults_fixture MODULE ../tests/native/worker_declared_defaults_fixture.cpp ../tests/native/worker_discovery_handle_fixture.rc)
-target_include_directories(worker_declared_defaults_fixture PRIVATE src)
+target_include_directories(worker_declared_defaults_fixture PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 target_compile_features(worker_declared_defaults_fixture PRIVATE cxx_std_17)
 set_target_properties(worker_declared_defaults_fixture PROPERTIES PREFIX "" SUFFIX ".aex")
 
 add_library(worker_non_smart_fixture MODULE ../tests/native/worker_non_smart_fixture.cpp ../tests/native/worker_discovery_handle_fixture.rc)
-target_include_directories(worker_non_smart_fixture PRIVATE src)
+target_include_directories(worker_non_smart_fixture PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 target_compile_features(worker_non_smart_fixture PRIVATE cxx_std_17)
 set_target_properties(worker_non_smart_fixture PROPERTIES PREFIX "" SUFFIX ".aex")
 add_library(worker_non_smart_params_error_fixture MODULE ../tests/native/worker_non_smart_fixture.cpp ../tests/native/worker_discovery_handle_fixture.rc)
-target_include_directories(worker_non_smart_params_error_fixture PRIVATE src)
+target_include_directories(worker_non_smart_params_error_fixture PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 target_compile_features(worker_non_smart_params_error_fixture PRIVATE cxx_std_17)
 target_compile_definitions(worker_non_smart_params_error_fixture PRIVATE AEXCOMPAT_FIXTURE_PARAMS_ERROR=4)
 set_target_properties(worker_non_smart_params_error_fixture PROPERTIES PREFIX "" SUFFIX ".aex")
