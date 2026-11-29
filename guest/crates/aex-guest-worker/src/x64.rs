@@ -18,14 +18,6 @@ use crate::plugin_data::{
     CALLBACK_REJECTED, EffectRegistry, RegistrationPointers, decode_registration,
 };
 
-#[cfg(feature = "wgpu-metal-experimental")]
-mod wgpu_runtime;
-#[cfg(feature = "wgpu-metal-experimental")]
-use wgpu_runtime::{
-    WgpuArgumentExpectation, WgpuCompilerConfig, WgpuExecutor, WgpuKernel, add_artifact_evidence,
-    add_dispatch_evidence, add_resource_counts, replace_resource_counts,
-};
-
 const PAGE_SIZE: u64 = 0x1000;
 const STACK_BASE: u64 = 0x0000_0000_7000_0000;
 const STACK_SIZE: u64 = 0x20_0000;
@@ -570,11 +562,6 @@ mod windows_files;
 #[allow(unused_imports)]
 pub(super) use callbacks::msvc_udt_by_value_return_import;
 pub use f30_import_probe::f30_import_probe;
-#[cfg(feature = "wgpu-metal-experimental")]
-#[allow(unused_imports)]
-pub(crate) use gpu_runtime::{
-    CL_BUILD_PROGRAM_FAILURE, CL_INVALID_ARG_INDEX, CL_INVALID_KERNEL_ARGS, CL_OUT_OF_RESOURCES,
-};
 #[allow(unused_imports)]
 pub(crate) use gpu_runtime::{
     CL_INVALID_ARG_SIZE, CL_INVALID_ARG_VALUE, CL_INVALID_COMMAND_QUEUE, CL_INVALID_CONTEXT,
