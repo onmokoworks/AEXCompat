@@ -217,7 +217,9 @@ set(AEXCOMPAT_WORKER_RUNTIME_CORE_SOURCES
     src/l2_cli_dispatch.cpp
     src/l2_mode_execution.cpp
     src/l2_main.cpp
+    src/worker_l2_discovery_session.cpp
     src/worker_l2_entrypoint.cpp
+    src/worker_l2_render_runners.cpp
     src/worker_l2_callback_selftests.cpp
     src/native_stdout_guard.cpp
     src/parameter_animation_transport.cpp

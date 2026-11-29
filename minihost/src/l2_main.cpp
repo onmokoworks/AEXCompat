@@ -176,7 +176,9 @@
 #include "worker_system_sound_suppression.hpp"
 #include "worker_l2_bootstrap.hpp"
 #include "worker_l2_callback_selftests.hpp"
+#include "worker_l2_discovery_session.hpp"
 #include "worker_l2_entrypoint.hpp"
+#include "worker_l2_render_runners.hpp"
 
 
 // Entry wiring and remaining host adapters share these implementation fragments.

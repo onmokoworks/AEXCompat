@@ -225,7 +225,8 @@ std::optional<int> run_l2_parameter_lifecycle(EffectEntry entry,
       g_user_changed_param_active = true;
       g_active_ui_params = lifecycle_params.data();
       g_active_ui_param_count = lifecycle_params.size();
-      g_user_changed_param_error = entry(kUserChangedParam, input.data(), output.data(),
+      g_user_changed_param_error = guarded_effect_call(
+          entry, kUserChangedParam, input.data(), output.data(),
           lifecycle_params.data(), nullptr, changed_extra.data());
       g_active_ui_params = nullptr;
       g_active_ui_param_count = 0;
@@ -250,7 +251,8 @@ std::optional<int> run_l2_parameter_lifecycle(EffectEntry entry,
     g_update_params_ui_active = true;
     g_active_ui_params = lifecycle_params.data();
     g_active_ui_param_count = lifecycle_params.size();
-    g_update_params_ui_error = entry(kUpdateParamsUi, input.data(), output.data(),
+    g_update_params_ui_error = guarded_effect_call(
+        entry, kUpdateParamsUi, input.data(), output.data(),
         lifecycle_params.data(), nullptr, nullptr);
     g_active_ui_params = nullptr;
     g_active_ui_param_count = 0;
@@ -287,11 +289,19 @@ std::optional<int> run_l2_parameter_lifecycle(EffectEntry entry,
               << read<int32_t>(output, kOutHeight) << "\n";
   }
   std::cerr << "stage:frame_setup_begin\n" << std::flush;
-  lifecycle_errors[2] = lifecycle_errors[1] == 0 ? entry(kFrameSetup, input.data(), output.data(), lifecycle_params.data(), lifecycle_world.data(), nullptr) : -1;
+  lifecycle_errors[2] = lifecycle_errors[1] == 0
+      ? guarded_effect_call(entry, kFrameSetup, input.data(), output.data(),
+                            lifecycle_params.data(), lifecycle_world.data(),
+                            nullptr)
+      : -1;
   std::cerr << "stage:frame_setup_end error=" << lifecycle_errors[2] << "\n" << std::flush;
   write<void*>(input, kInFrameData, read<void*>(output, kOutFrameData));
   std::cerr << "stage:frame_setdown_begin\n" << std::flush;
-  lifecycle_errors[3] = lifecycle_errors[2] == 0 ? entry(kFrameSetdown, input.data(), output.data(), lifecycle_params.data(), lifecycle_world.data(), nullptr) : -1;
+  lifecycle_errors[3] = lifecycle_errors[2] == 0
+      ? guarded_effect_call(entry, kFrameSetdown, input.data(), output.data(),
+                            lifecycle_params.data(), lifecycle_world.data(),
+                            nullptr)
+      : -1;
   std::cerr << "stage:frame_setdown_end error=" << lifecycle_errors[3] << "\n" << std::flush;
   if (lifecycle_errors[3] == 0) write<void*>(output, kOutFrameData, nullptr);
   std::cerr << "stage:sequence_setdown_begin\n" << std::flush;
@@ -1401,639 +1411,88 @@ aexcompat::worker_runtime::effect_bootstrap::RuntimeHooks make_bootstrap_runtime
    +[]() { return static_cast<int32_t>(g_params.size()); }};
 }
 
-// Cluster-session plug-in string table (#405 on the #396 contract): the
-// launch path keeps its own local table; swapped/inspected plug-ins keep
-// theirs in the session scope so the thread-local active pointer never
-// dangles past the loader's frame.
-void activate_plugin_string_table(HMODULE module,
-                                  aexcompat::aex_strings::StringTable& table) {
-  load_aex_string_table(module, table);
-  const char* status =
-      table.status == aexcompat::aex_strings::ParseStatus::Valid
-          ? "valid"
-          : table.status == aexcompat::aex_strings::ParseStatus::NoEntries
-              ? "none"
-              : "invalid";
-  std::cerr << "string_table_status:" << status << "\n" << std::flush;
-  aexcompat::worker_runtime::active_plugin::effect_module = module;
-  aexcompat::worker_runtime::active_plugin::string_table = &table;
+ClusterSwapHooks make_cluster_swap_hooks() {
+  return {
+      &load_aex_string_table,
+      &initialize_legacy_support_libraries,
+      &publish_effect_ref_object,
+      &dispose_arbitrary_defaults,
+      +[](DiscoveryEffectEntry callback, void* input_ptr, void* output_ptr) {
+        return invoke_global_setdown(callback, input_ptr, output_ptr);
+      },
+      &sha256,
+      +[](std::wstring path) { g_plugin_file_path = std::move(path); },
+      &parse_parameter_payload,
+      +[](const RequestedAssignments& assignments) {
+        return validate_requested_assignments(assignments);
+      }};
 }
 
-// Render-session cluster swap (closure-session design §4.1): the session
-// frame loop owns SEQUENCE teardown and the swap_done response; this hook
-// owns everything from GLOBAL_SETDOWN to GLOBAL_SETUP/PARAMS_SETUP and the
-// payload swap. A hard failure means the worker exits with the dedicated
-// swap-failure exit code without answering.
-struct ClusterSwapContext {
-  aexcompat::worker_runtime::WorkerSession* session{};
-  EffectEntry* entry{};
-  aexcompat::worker_runtime::effect_bootstrap::State* effect_state{};
-  aexcompat::worker_runtime::invocation::InvocationState* invocation{};
-  const aexcompat::worker_runtime::cluster::Manifest* manifest{};
-  std::function<aexcompat::worker_runtime::effect_bootstrap::Result(EffectEntry)>
-      run_bootstrap;
-  int32_t current_plugin_index{0};
-  int32_t current_global_error{-1};
-  uint32_t current_advertised_out_flags{};
-  uint32_t current_advertised_out_flags2{};
-  // String table of the currently loaded plug-in (#396): swapped in place so
-  // the thread-local active pointer tracks the session's current plug-in.
-  aexcompat::aex_strings::StringTable aex_string_table;
-};
-
-aexcompat::worker_render_session::SwapPluginResult cluster_swap_invoke(
-    void* opaque, int32_t plugin_index) {
-  namespace cluster = aexcompat::worker_runtime::cluster;
-  auto& context = *static_cast<ClusterSwapContext*>(opaque);
-  aexcompat::worker_render_session::SwapPluginResult result;
-  if (plugin_index < 0 ||
-      plugin_index >= static_cast<int32_t>(context.manifest->plugins.size())) {
-    result.hard_failure = true;
-    return result;
-  }
-  const cluster::PluginEntry& plugin =
-      context.manifest->plugins[static_cast<std::size_t>(plugin_index)];
-  auto& input = context.effect_state->input;
-  auto& output = context.effect_state->output;
-  // GLOBAL_SETDOWN (design §4.1 step 1); dispose the arbitrary defaults first,
-  // mirroring the teardown order of the close paths.
-  if (*context.entry) dispose_arbitrary_defaults(*context.entry, input, output);
-  if (context.current_global_error == 0 &&
-      invoke_global_setdown(*context.entry, input.data(), output.data()) != 0) {
-    result.hard_failure = true;
-    return result;
-  }
-  // Steps 2-4: per-swap quiescence (the session-global BIB teardown hook is
-  // NOT consumed here; it runs once at the terminal teardown), epoch
-  // pre_unload, FreeLibrary of the plug-in only (the cookie and pinned
-  // closure dependencies stay loaded).
-  if (!context.session->swap_release_module(
-          static_cast<uint32_t>(context.current_plugin_index))) {
-    result.hard_failure = true;
-    return result;
-  }
-  // The incoming plug-in's BEE facade activity is its own. A cluster session
-  // hosts many plug-ins in one worker and the terminal report is written once
-  // at process exit, so without a fresh window the block would describe every
-  // plug-in the session ever held (issue #1264). Opened here, after the
-  // outgoing plug-in is unloaded and before the incoming one is loaded: its
-  // GLOBAL_SETUP / PARAMS_SETUP run in run_bootstrap below, and a plug-in that
-  // asks for the effect layer there must count against itself. Should the
-  // load below fail (exit 25), the terminal report's window covers only that
-  // failed attempt; the outgoing plug-in's activity is not reported anywhere.
-  aexcompat::worker_runtime::bee_facade::begin_attribution_window();
-  // Step 5: authenticate plugins[N] against the manifest, then load with the
-  // in-place admission flags. A failure means the real bytes changed under
-  // the recorded identity (the #309 state transition) or the loader rejected
-  // the closure. The broker's session-invalidation path reopens fresh
-  // sessions and re-discovery converges on the new bytes, so the mismatch
-  // stays a state transition rather than a launch gate.
-  const std::filesystem::path path = cluster::plugin_path(*context.manifest,
-      static_cast<std::size_t>(plugin_index));
-  std::string actual_sha256;
-  if (!sha256(path, actual_sha256) ||
-      !cluster::hash_equals(actual_sha256, plugin.sha256)) {
-    result.hard_failure = true;
-    return result;
-  }
-  HMODULE module = LoadLibraryExW(path.c_str(), nullptr,
-      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 |
-      LOAD_LIBRARY_SEARCH_USER_DIRS);
-  if (!module) {
-    result.hard_failure = true;
-    return result;
-  }
-  if (!context.session->swap_adopt_module(module, path,
-                                          static_cast<uint32_t>(plugin_index))) {
-    // The session rejected (and freed) the loaded module; no cleanup here.
-    result.hard_failure = true;
-    return result;
-  }
-  g_plugin_file_path = path.wstring();
-  context.current_plugin_index = plugin_index;
-  // Entrypoint resolution follows the launch rules (PiPL, then PluginData on a
-  // missing PiPL only). A null entry in the swap result fails the session
-  // closed like every other swap failure (the frame loop treats it as
-  // swap_failure, exit 25): mid-session member changes reopen through the
-  // broker's invalidation path rather than limping on a member-less session.
-  PiplEntrypoint pipl_entrypoint = discover_effect_entrypoint(module);
-  EffectEntry new_entry = nullptr;
-  if (pipl_entrypoint.kind == PiplPluginKind::Effect)
-    new_entry = reinterpret_cast<EffectEntry>(
-        GetProcAddress(module, pipl_entrypoint.symbol.c_str()));
-  *context.entry = new_entry;
-  if (!new_entry) {
-    context.current_global_error = -1;
-    result.global_setup_error = -1;
-    return result;
-  }
-  // The swapped-in plug-in's string table drives its PARAMS_SETUP lookups
-  // (issue #396), replacing the launch plug-in's table.
-  activate_plugin_string_table(module, context.aex_string_table);
-  // Legacy support libraries in the closure (U.dll allocator for PIN-era
-  // effects) get their init once per U.dll mapping, asked again for every
-  // member so a first member without U.dll decides nothing (#362, #1063).
-  initialize_legacy_support_libraries();
-  publish_effect_ref_object();
-  // GLOBAL_SETUP / PARAMS_SETUP through the launch bootstrap on fresh
-  // buffers and fresh host records (ABOUT stays whatever the launch did).
-  aexcompat::worker_runtime::cluster_effect_state::reset();
-  *context.effect_state = aexcompat::worker_runtime::effect_bootstrap::State{};
-  const auto bootstrap = context.run_bootstrap(new_entry);
-  result.entry = new_entry;
-  result.global_setup_error = bootstrap.global_error;
-  result.params_setup_error = bootstrap.params_error;
-  result.audio_effect_only = bootstrap.audio_effect_only;
-  result.advertised_out_flags = bootstrap.advertised_out_flags;
-  result.advertised_out_flags2 = bootstrap.advertised_out_flags2;
-  context.current_global_error = bootstrap.global_error;
-  // Step 6: the manifest payload (plugins[1..]) replaces the launch
-  // assignments, riding the same argv encoding (design §2.2/§4.1).
-  context.invocation->requested_parameters.clear();
-  if (plugin.has_payload) {
-    std::wstring widened;
-    widened.reserve(plugin.payload.size());
-    for (const unsigned char byte : plugin.payload)
-      widened.push_back(static_cast<wchar_t>(byte));
-    if (!parse_parameter_payload(widened.c_str(),
-                                 context.invocation->requested_parameters) ||
-        !validate_requested_assignments(context.invocation->requested_parameters)) {
-      if (result.params_setup_error == 0) result.params_setup_error = -1;
-    }
-  }
-  // A failed member never rendered; retain the last dispatchable member's
-  // advertised flags alongside the last dispatched/captured pixel depth.
-  if (result.global_setup_error == 0 && result.params_setup_error == 0) {
-    context.current_advertised_out_flags = bootstrap.advertised_out_flags;
-    context.current_advertised_out_flags2 = bootstrap.advertised_out_flags2;
-  }
-  return result;
+DiscoverySessionHooks make_discovery_session_hooks() {
+  return {
+      &load_aex_string_table,
+      &initialize_legacy_support_libraries,
+      &publish_effect_ref_object,
+      +[](aexcompat::worker_runtime::effect_bootstrap::State& state,
+          DiscoveryEffectEntry inspect_entry) {
+        return aexcompat::worker_runtime::effect_bootstrap::run(
+            state, inspect_entry, make_bootstrap_abi_hooks(),
+            {g_render_quality, g_render_field, g_shutter_angle, g_shutter_phase,
+             {g_pre_effect_source_origin_x, g_pre_effect_source_origin_y},
+             {static_cast<int32_t>(g_downsample_x.numerator),
+              static_cast<int32_t>(g_downsample_x.denominator)},
+             {static_cast<int32_t>(g_downsample_y.numerator),
+              static_cast<int32_t>(g_downsample_y.denominator)},
+             {static_cast<int32_t>(g_pixel_aspect_ratio.numerator),
+              static_cast<int32_t>(g_pixel_aspect_ratio.denominator)},
+             4,      // external_pixel_bytes: params inspect is depth-neutral
+             false,  // render_worker
+             false,  // rendering_worker
+             false,  // audio_invocation
+             true},  // skip_about (design §4.2: ABOUT omitted)
+            make_bootstrap_runtime_hooks());
+      },
+      &dispose_arbitrary_defaults,
+      +[](DiscoveryEffectEntry callback, void* input_ptr, void* output_ptr) {
+        return invoke_global_setdown(callback, input_ptr, output_ptr);
+      },
+      &teardown_cor_birth_sequence,
+      &teardown_bib_suite,
+      &bib_termination_attempt_count,
+      &build_l2_report_json,
+      +[](std::wstring path) { g_plugin_file_path = std::move(path); }};
 }
 
-// Discovery session (closure-session design §4.2, issue #405): the worker
-// starts with no plug-in loaded, pins the shared closure once, and answers
-// inspect_plugin messages with the same params-only inspect the one-shot
-// `--l2-params-only` path runs (ABOUT omitted, GLOBAL_SETUP → PARAMS_SETUP).
-// The report mirrors the one-shot L2 JSON minus module_audit; the audit with
-// its swap epochs rides the session's final stdout report.
-int run_discovery_session(const std::wstring& manifest_argument,
-                          const aexcompat::worker_runtime::RuntimeHostHooks& runtime_hooks) {
-  namespace cluster = aexcompat::worker_runtime::cluster;
-  namespace wr = aexcompat::worker_runtime;
-  namespace wrs = aexcompat::worker_render_session;
-  using aexcompat::strict_json::JsonValue;
-  using aexcompat::strict_json::StrictJsonParser;
-  using aexcompat::strict_json::json_exact_keys;
-  using aexcompat::strict_json::json_i32;
-  using aexcompat::strict_json::json_string;
-  // Exit codes on this path: 2 usage, 3 manifest/config rejection, 11 DLL
-  // policy/pin failure, 13 stdout redirect failure, 14 terminal audit
-  // failure, 23 protocol violation, 25 swap/BIB-teardown failure (closure
-  // design §7).
-  if (manifest_argument.empty()) return 2;
-  cluster::Manifest manifest;
-  if (!cluster::load_manifest(manifest_argument, manifest)) return 3;
-  wrs::SessionPipes pipes;
-  if (!pipes.open_from_environment()) return 23;
-  pipes.set_max_write_bytes(wrs::kMaxInspectReportBytes);
-  if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 |
-                                LOAD_LIBRARY_SEARCH_USER_DIRS))
-    return 11;
-  if (const int admit_error = cluster::admit_in_place_manifest_dirs(manifest))
-    return admit_error;
-  wr::configure_module_audit_search_roots(cluster::in_place_audit_roots(manifest));
-  wr::configure_module_audit_cluster(manifest.module_bound, {});
-  wr::ModuleAuditReport& audit = wr::module_audit_report();
-  audit.required = false;
-  audit.recorded = true;
-  audit.plugin_path = cluster::plugin_path(manifest, 0);
-  if (!runtime_hooks.redirect_native_stdout()) {
-    return 13;
-  }
-
-  // Match one-shot discovery and render sessions: disposal invalidates the
-  // handle immediately, but its backing stays quarantined until all plug-in
-  // teardown has returned. Keep the scope across member swaps/re-inspects so
-  // stale handle identities cannot alias a later member's allocation.
-  wr::handles::HandleReclamationScope handle_reclamation_scope;
-  aexcompat::worker_runtime::effect_bootstrap::State effect_state;
-  aexcompat::aex_strings::StringTable aex_string_table;
-  HMODULE current_module = nullptr;
-  EffectEntry current_entry = nullptr;
-  PiplPluginKind current_entrypoint_kind = PiplPluginKind::Unknown;
-  int32_t current_index = -1;
-  std::string current_plugin_data_selector;
-  int32_t current_global_error = -1;
-  // GLOBAL_SETUP/GLOBAL_SETDOWN pairing state: the inspect column below ends
-  // every successful setup with its setdown (the one-shot params-only column
-  // the report must match), so a later swap, re-inspect, or teardown must not
-  // set the plug-in down a second time — a duplicate GLOBAL_SETDOWN is a host
-  // protocol violation plug-ins legitimately fail (real-env exit 25).
-  bool current_setdown_pending = false;
-  int32_t expected_request_index = 0;
-  bool protocol_violation = false;
-  bool swap_failure = false;
-  bool bib_teardown_failed = false;
-  bool cor_teardown_failed = false;
-  // Whether the session's baseline post_load snapshot was taken (the first
-  // successful load). An in-place load failure retires the previous plug-in
-  // without loading a successor, so without this latch the next successful
-  // load would overwrite the baseline with a later point in time.
-  bool session_post_load_recorded = false;
-
-  // Terminal teardown shared by every exit path after the session loop. The
-  // ownership order is explicit (owner review P1-1, amended by issue #474's
-  // deferred release): GLOBAL_SETDOWN → plug-in/module audit → PF/COR Death
-  // (when COR Birth succeeded) → BIB owned-only Terminate. The latter two
-  // are session-global, run exactly once here — never per swap — and
-  // never for a borrowed, missing, or init-failed BIB). No plug-in image or
-  // pin is freed mid-process: everything unloads in one loader-ordered pass
-  // at process exit. Cookie removal, stdout restore, final report follow.
-  const auto finish_session = [&](int exit_code) -> int {
-    if (current_module) {
-      if (current_entry) {
-        dispose_arbitrary_defaults(current_entry, effect_state.input,
-                                   effect_state.output);
-        if (current_setdown_pending) {
-          invoke_global_setdown(current_entry, effect_state.input.data(),
-                                effect_state.output.data());
-          current_setdown_pending = false;
-        }
-      }
-      audit.pre_unload = wr::capture_module_audit();
-      current_module = nullptr;
-    }
-    // A previous member may have birthed COR even if no current plug-in
-    // survived. Retired images remain mapped until process exit (#474).
-    if (!teardown_cor_birth_sequence()) cor_teardown_failed = true;
-    if (!cor_teardown_failed && !teardown_bib_suite(nullptr))
-      bib_teardown_failed = true;
-    handle_reclamation_scope.reclaim();
-    // The sealed-directory cookie stays too: a detaching DLL may delay-load
-    // from the sealed root during process teardown.
-    runtime_hooks.restore_native_stdout();
-    const bool audit_ok = !audit.required ||
-        (audit.pre_unload.status == "passed" && wr::module_audit_passed());
-    std::ostringstream report;
-    report << "{\"schema_version\":1,\"stage\":\"discovery_session\",\"status\":\""
-           << (exit_code == 0 && !bib_teardown_failed && !cor_teardown_failed
-                   ? "discovery_session_completed" : "discovery_session_failed")
-           << "\",\"bib_terminations\":" << bib_termination_attempt_count()
-           << ",\"module_audit\":" << wr::module_audit_json() << "}\n";
-    if (!wr::emit_protocol_stdout(report.str())) return 23;
-    if (!audit_ok && exit_code == 0) return 14;
-    if ((bib_teardown_failed || cor_teardown_failed) && exit_code == 0)
-      return 25;
-    if (exit_code != 0) return exit_code;
-    // The final report proves GLOBAL_SETDOWN, COR/BIB teardown, and terminal
-    // module audit have completed. Returning through process-wide DLL/CRT
-    // detach can block indefinitely when two otherwise healthy AEX have
-    // shared a discovery worker (#419). Render sessions already use this
-    // post-report process exit; do not skip any host teardown or turn a
-    // failed terminal check into success.
-    std::cout.flush();
-    std::cerr.flush();
-    std::fflush(stdout);
-    std::fflush(stderr);
-    if (!std::cout.good()) __fastfail(FAST_FAIL_FATAL_APP_EXIT);
-    if (!TerminateProcess(GetCurrentProcess(), 0))
-      __fastfail(FAST_FAIL_FATAL_APP_EXIT);
-    __assume(0);
-  };
-
-  const auto run_inspect = [&](EffectEntry entry) -> wr::effect_bootstrap::Result {
-    aexcompat::worker_runtime::cluster_effect_state::reset();
-    effect_state = wr::effect_bootstrap::State{};
-    return wr::effect_bootstrap::run(
-        effect_state, entry, make_bootstrap_abi_hooks(),
-        {g_render_quality, g_render_field, g_shutter_angle, g_shutter_phase,
-         {g_pre_effect_source_origin_x, g_pre_effect_source_origin_y},
-         {static_cast<int32_t>(g_downsample_x.numerator),
-          static_cast<int32_t>(g_downsample_x.denominator)},
-         {static_cast<int32_t>(g_downsample_y.numerator),
-          static_cast<int32_t>(g_downsample_y.denominator)},
-         {static_cast<int32_t>(g_pixel_aspect_ratio.numerator),
-          static_cast<int32_t>(g_pixel_aspect_ratio.denominator)},
-         4,      // external_pixel_bytes: params inspect is depth-neutral
-         false,  // render_worker
-         false,  // rendering_worker
-         false,  // audio_invocation
-         true},  // skip_about (design §4.2: ABOUT omitted)
-        make_bootstrap_runtime_hooks());
-  };
-
-  for (;;) {
-    std::string message;
-    const auto read_result = pipes.read_message(message);
-    if (read_result == wrs::SessionPipes::ReadResult::Eof) break;
-    if (read_result != wrs::SessionPipes::ReadResult::Message) {
-      protocol_violation = true;
-      break;
-    }
-    JsonValue root;
-    if (!StrictJsonParser(std::move(message)).parse(root) ||
-        !std::holds_alternative<JsonValue::Object>(root.value)) {
-      protocol_violation = true;
-      break;
-    }
-    const auto& object = std::get<JsonValue::Object>(root.value);
-    std::string type;
-    int32_t version{};
-    if (!json_string(object, "type", type) || !json_i32(object, "v", version) ||
-        version != 1) {
-      protocol_violation = true;
-      break;
-    }
-    if (type == "close") {
-      if (!json_exact_keys(object, {"v", "type"})) protocol_violation = true;
-      break;
-    }
-    int32_t plugin_index{};
-    int32_t request_index{};
-    int32_t effect_index{};
-    std::string effect_match_name_hex;
-    const bool has_effect_index = object.find("effect_index") != object.end();
-    const bool has_effect_match = object.find("effect_match_name_hex") != object.end();
-    if (type != "inspect_plugin" ||
-        !(json_exact_keys(object,
-                          {"v", "type", "plugin_index", "request_index"}) ||
-          json_exact_keys(object,
-                          {"v", "type", "plugin_index", "request_index",
-                           "effect_index", "effect_match_name_hex"})) ||
-        !json_i32(object, "plugin_index", plugin_index) ||
-        !json_i32(object, "request_index", request_index) ||
-        has_effect_index != has_effect_match ||
-        (has_effect_index &&
-         (!json_i32(object, "effect_index", effect_index) ||
-          !json_string(object, "effect_match_name_hex", effect_match_name_hex))) ||
-        plugin_index < 0 ||
-        plugin_index >= static_cast<int32_t>(manifest.plugins.size()) ||
-        request_index != expected_request_index) {
-      protocol_violation = true;
-      break;
-    }
-    ++expected_request_index;
-    std::string requested_plugin_data_selector;
-    reset_plugin_data_selector();
-    if (has_effect_index) {
-      requested_plugin_data_selector = "v1|" + std::to_string(effect_index) +
-          "|" + effect_match_name_hex;
-      const std::wstring encoded(requested_plugin_data_selector.begin(),
-                                 requested_plugin_data_selector.end());
-      if (!capture_plugin_data_selector(nullptr, encoded.c_str())) {
-        protocol_violation = true;
-        break;
-      }
-    }
-
-    std::string report_json;
-    std::string error_kind;
-    // Authenticates plugins[N] against the manifest and loads it with the
-    // admission flags; null on failure. On the sealed path the caller fails
-    // the session closed; on the in-place path (issue #751) the failure is
-    // plug-in-local — `load_error_kind` names it (`identity_changed` when the
-    // bytes no longer match the manifest, the #309 state transition;
-    // `load_failed` when the loader rejected them) and the session continues.
-    std::string load_error_kind;
-    const auto load_manifest_plugin = [&](int32_t index) -> HMODULE {
-      load_error_kind.clear();
-      const std::filesystem::path path =
-          cluster::plugin_path(manifest, static_cast<std::size_t>(index));
-      std::string actual_sha256;
-      if (!runtime_hooks.hash_file(path, actual_sha256)) {
-        // The bytes could not be read at all (a sharing violation, a vanished
-        // file): distinct from bytes that read but no longer match, so the
-        // record does not claim an identity change it never observed.
-        load_error_kind = "hash_unavailable";
-        return nullptr;
-      }
-      if (!cluster::hash_equals(
-              actual_sha256,
-              manifest.plugins[static_cast<std::size_t>(index)].sha256)) {
-        load_error_kind = "identity_changed";
-        return nullptr;
-      }
-      HMODULE module = LoadLibraryExW(path.c_str(), nullptr,
-          LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 |
-          LOAD_LIBRARY_SEARCH_USER_DIRS);
-      if (!module) load_error_kind = "load_failed";
-      return module;
-    };
-    // The inspect column, identical to the one-shot `--l2-params-only` path
-    // (ABOUT omitted, GLOBAL_SETUP → PARAMS_SETUP, dispose defaults,
-    // GLOBAL_SETDOWN, then the L2 JSON minus module_audit).
-    const auto inspect_column = [&] {
-      const auto bootstrap = run_inspect(current_entry);
-      current_global_error = bootstrap.global_error;
-      current_setdown_pending = current_global_error == 0;
-      const bool defaults_disposed = dispose_arbitrary_defaults(
-          current_entry, effect_state.input, effect_state.output);
-      const bool inspect_ready = current_global_error == 0 &&
-          bootstrap.params_error == 0 &&
-          bootstrap.parameter_count_contract_valid && defaults_disposed;
-      bool checkpoint_written = true;
-      // Keep the serialized checkpoint storage alive across GLOBAL_SETDOWN.
-      // After a successful pipe write, the selector call below is the next
-      // potentially faulting operation; string destruction cannot be mistaken
-      // for a cleanup-selector crash.
-      std::string checkpoint_report;
-      std::string checkpoint;
-      if (inspect_ready) {
-        checkpoint_report = build_l2_report_json(
-            "parameters_inspected_pre_setdown", current_global_error,
-            bootstrap.params_error, -1, effect_state.output,
-            bootstrap.about_message, {-1, -1, -1, -1, -1}, true,
-            /*include_module_audit=*/false);
-        while (!checkpoint_report.empty() &&
-               (checkpoint_report.back() == '\n' ||
-                checkpoint_report.back() == '\r'))
-          checkpoint_report.pop_back();
-        const std::string& plugin_sha256 =
-            manifest.plugins[static_cast<std::size_t>(plugin_index)].sha256;
-        checkpoint =
-            "{\"v\":1,\"type\":\"inspect_checkpoint\",\"plugin_index\":" +
-            std::to_string(plugin_index) + ",\"request_index\":" +
-            std::to_string(request_index) + ",\"plugin_sha256\":\"" +
-            plugin_sha256 + "\",\"report\":" + checkpoint_report + "}";
-        checkpoint_written = !checkpoint_report.empty() &&
-            pipes.write_message(checkpoint);
-      }
-      const int32_t setdown_error = current_setdown_pending
-          ? invoke_global_setdown(current_entry, effect_state.input.data(),
-                                  effect_state.output.data())
-          : -1;
-      current_setdown_pending = false;
-      const bool ok = current_global_error == 0 &&
-          bootstrap.params_error == 0 &&
-          bootstrap.parameter_count_contract_valid && defaults_disposed &&
-          setdown_error == 0;
-      report_json = build_l2_report_json(
-          ok ? "parameters_inspected" : "selector_error",
-          current_global_error, bootstrap.params_error, setdown_error,
-          effect_state.output, bootstrap.about_message, {-1, -1, -1, -1, -1},
-          true, /*include_module_audit=*/false);
-      if (!ok) error_kind = "selector_error";
-      if (!checkpoint_written) protocol_violation = true;
-    };
-    if (plugin_index != current_index ||
-        requested_plugin_data_selector != current_plugin_data_selector) {
-      // Swap to plugins[N] (design §4.2): the same column as the render
-      // swap (GLOBAL_SETDOWN → quiesce → unload → load → GLOBAL_SETUP).
-      // BIB teardown is session-global and deliberately NOT run here; it
-      // runs once in finish_session above.
-      wr::ModuleAuditSnapshot pre_unload;
-      int32_t outgoing_index = -1;
-      if (current_module) {
-        if (current_entry) {
-          dispose_arbitrary_defaults(current_entry, effect_state.input,
-                                     effect_state.output);
-          // GLOBAL_SETDOWN pairs the setup the inspect column opened, but the
-          // column already ran its own setdown for a successful setup; only
-          // an unpaired setup is set down here.
-          if (current_setdown_pending &&
-              invoke_global_setdown(current_entry, effect_state.input.data(),
-                                    effect_state.output.data()) != 0) {
-            std::cerr << "stage:cluster_swap step=global_setdown error="
-                      << GetLastError() << "\n" << std::flush;
-            swap_failure = true;
-            break;
-          }
-          current_setdown_pending = false;
-        }
-        // Per-swap quiescence barrier: no swap hook is registered on this
-        // path, so the barrier is the terminal-audit owner's trivial pass.
-        // The in-place session records the snapshot without judging it
-        // (record, never enforce, issue #751).
-        pre_unload = wr::capture_module_audit();
-        // Deferred release (issue #474): the outgoing plug-in image is
-        // retired, not freed — its logical teardown already happened and it
-        // stays mapped until process exit. Later snapshots keep listing it
-        // (declared in the manifest), and the audit union stays monotonic.
-        outgoing_index = current_index;
-        current_module = nullptr;
-        current_entry = nullptr;
-        current_index = -1;
-      }
-      HMODULE module = load_manifest_plugin(plugin_index);
-      if (!module) {
-        std::cerr << "stage:cluster_swap step=load_plugin index=" << plugin_index
-                  << " kind=" << load_error_kind << " error=" << GetLastError()
-                  << "\n" << std::flush;
-        if (outgoing_index >= 0)
-          wr::record_module_audit_epoch(static_cast<uint32_t>(outgoing_index),
-                                        std::move(pre_unload),
-                                        wr::capture_module_audit());
-        error_kind = load_error_kind;
-        std::string reply =
-            "{\"v\":1,\"type\":\"inspect_done\",\"plugin_index\":" +
-            std::to_string(plugin_index) + ",\"request_index\":" +
-            std::to_string(request_index) + ",\"status\":\"error\"" +
-            ",\"error_kind\":\"" + error_kind + "\"}";
-        if (!pipes.write_message(reply)) {
-          protocol_violation = true;
-          break;
-        }
-        continue;
-      }
-      wr::ModuleAuditSnapshot post_load = wr::capture_module_audit();
-      if (outgoing_index >= 0)
-        wr::record_module_audit_epoch(static_cast<uint32_t>(outgoing_index),
-                                      std::move(pre_unload), post_load);
-      else if (!session_post_load_recorded)
-        // First successful load: the launch never loaded a plug-in, so this
-        // is the session's baseline post_load (design §5 epoch model). The
-        // latch keeps a later load after an in-place load failure from
-        // overwriting the baseline.
-        audit.post_load = post_load;
-      session_post_load_recorded = true;
-      current_module = module;
-      current_index = plugin_index;
-      current_plugin_data_selector = requested_plugin_data_selector;
-      g_plugin_file_path =
-          cluster::plugin_path(manifest, static_cast<std::size_t>(plugin_index))
-              .wstring();
-      // Entrypoint resolution follows the launch rules; a failure is
-      // plug-in-local (design §4.2) and the session continues.
-      PiplEntrypoint pipl_entrypoint = discover_effect_entrypoint(current_module);
-      current_entrypoint_kind = pipl_entrypoint.kind;
-      if (pipl_entrypoint.kind == PiplPluginKind::Effect)
-        current_entry = reinterpret_cast<EffectEntry>(
-            GetProcAddress(current_module, pipl_entrypoint.symbol.c_str()));
-      else
-        current_entry = nullptr;
-      if (current_entry) {
-        activate_plugin_string_table(current_module, aex_string_table);
-        // U.dll init for PIN-era closures, once per mapping (#362, #1063).
-        initialize_legacy_support_libraries();
-        publish_effect_ref_object();
-        // Attribute the BEE facade counters to this column. Opened here and
-        // not at the plug-in swap: the swap first runs the OUTGOING
-        // plug-in's GLOBAL_SETDOWN and arbitrary-data disposal, whose facade
-        // calls belong to that plug-in, and a re-inspect of the current
-        // plug-in takes no swap at all (issue #1264).
-        aexcompat::worker_runtime::bee_facade::begin_attribution_window();
-        if (!wr::cluster_effect_state::reset_member_mask_scene()) {
-          swap_failure = true;
-          break;
-        }
-        inspect_column();
-      } else {
-        current_global_error = -1;
-        error_kind = "entrypoint_unresolved";
-        // The one-shot path preserves this PiPL classification on stderr so
-        // callers can route genuine AEGPs to the AEGP initializer.  A
-        // DiscoverySession has no stderr-derived per-member diagnostics, so
-        // carry the same bounded classification in its partial report.
-        report_json = unresolved_entrypoint_report_json(pipl_entrypoint.kind);
-      }
-    } else if (!current_entry) {
-      // Re-inspect of a plug-in whose entrypoint never resolved.
-      error_kind = "entrypoint_unresolved";
-      report_json = unresolved_entrypoint_report_json(current_entrypoint_kind);
-    } else {
-      // Re-inspect of the current plug-in: set down only an unpaired setup
-      // (the previous inspect column already set a successful one down),
-      // then the same inspect column again, matching a fresh one-shot process.
-      if (current_setdown_pending) {
-        invoke_global_setdown(current_entry, effect_state.input.data(),
-                              effect_state.output.data());
-        current_setdown_pending = false;
-      }
-      // Attribute the BEE facade counters to this column. Opened here and
-      // not at the plug-in swap: the swap first runs the OUTGOING
-      // plug-in's GLOBAL_SETDOWN and arbitrary-data disposal, whose facade
-      // calls belong to that plug-in, and a re-inspect of the current
-      // plug-in takes no swap at all (issue #1264).
-      aexcompat::worker_runtime::bee_facade::begin_attribution_window();
-      if (!wr::cluster_effect_state::reset_member_mask_scene()) {
-        swap_failure = true;
-        break;
-      }
-      inspect_column();
-    }
-
-    if (protocol_violation) break;
-    // Embed the report as a JSON value: the one-shot report ends with a
-    // newline, which must not travel inside the message.
-    while (!report_json.empty() &&
-           (report_json.back() == '\n' || report_json.back() == '\r'))
-      report_json.pop_back();
-    std::string reply = "{\"v\":1,\"type\":\"inspect_done\",\"plugin_index\":" +
-        std::to_string(plugin_index) + ",\"request_index\":" +
-        std::to_string(request_index) + ",\"status\":\"" +
-        (error_kind.empty() ? "ok" : "error") + "\"";
-    if (!error_kind.empty()) reply += ",\"error_kind\":\"" + error_kind + "\"";
-    if (!report_json.empty()) reply += ",\"report\":" + report_json;
-    reply += "}";
-    if (!pipes.write_message(reply)) {
-      protocol_violation = true;
-      break;
-    }
-  }
-
-  if (protocol_violation) return finish_session(23);
-  if (swap_failure) return finish_session(25);
-  return finish_session(0);
+RenderCommonHooks make_render_common_hooks() {
+  return {
+      &dispose_arbitrary_defaults,
+      +[](RenderEffectEntry callback, void* input_ptr, void* output_ptr) {
+        return invoke_global_setdown(callback, input_ptr, output_ptr);
+      },
+      &dispose_all_live_handles,
+      &restore_native_stdout,
+      &handle_lifetimes_balanced,
+      &world_lifetimes_balanced,
+      &async_receipt_lifetimes_balanced,
+      &async_layer_requests_balanced,
+      &gpu_memory_lifetimes_balanced,
+      &audio_handle_lifetimes_balanced,
+      +[] { return audio_telemetry().invalid_operations == 0; },
+      &param_checkouts_balanced,
+      +[] {
+        return (!g_render_click_enabled && !g_render_draw_enabled) ||
+            g_render_ui_context_closed;
+      },
+      +[] {
+        return RenderContextSnapshot{
+            {static_cast<int32_t>(g_downsample_x.numerator),
+             static_cast<int32_t>(g_downsample_x.denominator)},
+            {static_cast<int32_t>(g_downsample_y.numerator),
+             static_cast<int32_t>(g_downsample_y.denominator)},
+            {static_cast<int32_t>(g_pixel_aspect_ratio.numerator),
+             static_cast<int32_t>(g_pixel_aspect_ratio.denominator)},
+            g_full_resolution_width, g_full_resolution_height};
+      }};
 }
 
 
@@ -2123,77 +1582,9 @@ int worker_main_impl(int argc, wchar_t **argv) {
   }
   RuntimeHostHooks runtime_hooks{&sha256, &redirect_native_stdout,
                                   &restore_native_stdout};
-  // GPU module-audit preflight (#290): authorize the AEXRMA1-listed GPU runtime
-  // DLLs, load them via the transport backend, and emit the classified module
-  // report the broker re-authenticates before a secure GPU dispatch. argv shape
-  // mirrors the params-only manifest convention:
-  //   --gpu-module-report-v1 <plugin> <sha256> --runtime-module-authorization-v1 <manifest>
-  const bool gpu_module_report_has_dependency_dirs =
-      argc == 8 && std::wstring(argv[6]) == L"--dependency-dirs-v1";
-  if ((argc == 6 || gpu_module_report_has_dependency_dirs) &&
-      std::wstring(argv[1]) == L"--gpu-module-report-v1" &&
-      std::wstring(argv[4]) == L"--runtime-module-authorization-v1") {
-    namespace wr = aexcompat::worker_runtime;
-    namespace tp = aexcompat::gpu_runtime::memory_world_transport;
-    // Manifest backend id (1=cuda,2=opencl,3=directx,4=opengl) → transport
-    // framework code (3=cuda,1=opencl,4=directx). OpenGL is inspect-only; a
-    // smart-session GPU render never runs on it.
-    // Fail-closed identity gate and plugin load are owned by the common runtime
-    // admission component. This keeps l2_main from becoming a second plugin-load
-    // owner while retaining the GPU-specific audit/report lifecycle below.
-    RuntimeAdmissionRequest runtime_request;
-    const int request_error = wr::prepare_runtime_request(
-        argv[2], argv[3], true, argv[5], runtime_request);
-    if (request_error != 0) return request_error;
-    if (gpu_module_report_has_dependency_dirs) {
-      const int dirs_error = wr::apply_dependency_search_dirs(argv[7], runtime_request);
-      if (dirs_error != 0) return dirs_error;
-    }
-    RuntimeContext runtime_context;
-    const int admission_error = wr::admit_runtime(
-        runtime_hooks, runtime_request, runtime_context);
-    if (admission_error != 0) return admission_error;
-    const uint32_t backend = wr::authorized_runtime_backend();
-    const int32_t framework = backend == 1   ? 3
-                              : backend == 2 ? 1
-                              : backend == 3 ? 4
-                                             : 0;
-    if (framework == 0) {
-      wr::release_runtime_context(runtime_context);
-      return 75;
-    }
-    const auto release_admitted = [&] {
-      wr::release_runtime_context(runtime_context);
-    };
-    // Load the plug-in and run the DLL-load module audit across the GPU lifecycle,
-    // exactly like a sealed render worker: the broker's secure dispatch requires a
-    // passing `module_audit` (non-empty worker+plugin sets, >= 3 phases, zero
-    // unknowns) on every ok worker, so the preflight must produce one alongside the
-    // classified GPU report. The GPU runtime's DriverStore modules classify as
-    // `policy` only when the authorization manifest lists them, so the audit passes
-    // exactly when the policy enumerates the GPU DLL closure (#300).
-    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS);
-    aexcompat::worker_runtime::ModuleAuditReport& audit = wr::module_audit_report();
-    audit.required = true;
-    audit.plugin_path = runtime_context.plugin_path;
-    audit.post_load = wr::capture_module_audit();  // phase 1: pre-GPU baseline
-    if (!tp::begin_backend_context(framework, 0)) {
-      release_admitted();
-      return 76;
-    }
-    wr::capture_module_audit_phase();  // phase 2: GPU runtime DLLs loaded
-    const std::string report = wr::gpu_module_report_json();
-    audit.pre_unload = wr::capture_module_audit();  // phase 3: pre-teardown
-    tp::end_backend_context(framework);
-    release_admitted();
-    // An empty report means the enumeration could not be trusted or no authorized
-    // module actually loaded; fail closed rather than emit a report that would
-    // authenticate nothing. The broker re-validates the module_audit separately.
-    if (report.empty()) return 77;
-    std::cout << "{\"module_audit\":" << wr::module_audit_json()
-              << ",\"gpu_module_report\":" << report << "}\n";
-    return 0;
-  }
+  if (const auto gpu_report_exit =
+          run_gpu_module_report_preflight(argc, argv, runtime_hooks))
+    return *gpu_report_exit;
   if (const auto selftest_exit = dispatch_worker_selftests(argc, argv))
     return *selftest_exit;
 aexcompat::worker_runtime::invocation::InvocationState invocation;
@@ -2321,7 +1712,8 @@ aexcompat::worker_runtime::invocation::InvocationState invocation;
   // is rejected instead of silently ignored.
   if (invocation.discovery_session_mode) {
     if (!g_dependency_search_dirs.empty()) return 2;
-    return run_discovery_session(invocation.cluster_manifest_path, runtime_hooks);
+    return run_discovery_session(invocation.cluster_manifest_path,
+                                 runtime_hooks, make_discovery_session_hooks());
   }
   if (is_rendering_worker()) {
     auto& render_context = aexcompat::render::render_context_state();
@@ -2559,32 +1951,9 @@ aexcompat::worker_runtime::invocation::InvocationState invocation;
   aexcompat::worker_runtime::active_plugin::string_table = nullptr;
   aexcompat::worker_runtime::active_plugin::effect_module = nullptr;
   const int32_t global_error = bootstrap.global_error;
-  const int32_t about_error = bootstrap.about_error;
   const int32_t params_error = bootstrap.params_error;
-  const uint32_t advertised_out_flags = bootstrap.advertised_out_flags;
-  const uint32_t advertised_out_flags2 = bootstrap.advertised_out_flags2;
-  const bool image_render_supported = bootstrap.image_render_supported;
-  const bool audio_effect_only = bootstrap.audio_effect_only;
-  const bool nop_render_advertised = bootstrap.nop_render_advertised;
-  const bool input_write_advertised = bootstrap.input_write_advertised;
-  const bool expand_buffer_advertised = bootstrap.expand_buffer_advertised;
-  const bool shrink_buffer_advertised = bootstrap.shrink_buffer_advertised;
-  const bool depth_supported = bootstrap.depth_supported;
-  // A resident session hands the plug-in worlds at a depth it advertises and
-  // converts the frame back into the slot, so the session exits
-  // are gated on the session being able to run at all rather than on the
-  // plug-in advertising the caller's depth. The one-shot routes below keep the
-  // advertised gate; after #365 deleted the argv transport that carried a deep
-  // one-shot they only ever run at 8 bits, where both gates are true, so
-  // neither can currently refuse a run. The two stay separate because they
-  // answer different questions, not because either fires today.
-  const bool session_depth_ok = bootstrap.depth_dispatchable;
-  // What the last reported session frame was actually dispatched at. The
-  // session fills it; a route that never opened one leaves the caller's own
-  // depth, which is what it would have dispatched at.
-  int32_t session_dispatch_pixel_bytes = invocation.external_pixel_bytes;
-  const bool smart_render_supported = bootstrap.smart_render_supported;
-  const bool parameter_count_contract_valid = bootstrap.parameter_count_contract_valid;
+  const bool parameter_count_contract_valid =
+      bootstrap.parameter_count_contract_valid;
   g_update_params_ui_advertised = bootstrap.update_params_ui_advertised;
   g_query_dynamic_flags_advertised = bootstrap.query_dynamic_flags_advertised;
   std::string about_message = bootstrap.about_message;
@@ -2631,164 +2000,59 @@ aexcompat::worker_runtime::invocation::InvocationState invocation;
   // invoke_entry_seh(entry, kGlobalSetdown)
 
   // In-place cluster session wiring (#751/#816).
-  namespace cluster = aexcompat::worker_runtime::cluster;
-  cluster::Manifest cluster_manifest;
+  aexcompat::worker_runtime::cluster::Manifest cluster_manifest;
   ClusterSwapContext cluster_swap_context;
   aexcompat::worker_render_session::SwapPluginHook cluster_swap_hook;
-  if (is_render_worker() && invocation.render_session_mode &&
-      !invocation.cluster_manifest_path.empty()) {
-    if (!cluster::load_manifest(invocation.cluster_manifest_path, cluster_manifest))
-      return session.finish(3);
-    std::string argv_sha256;
-    for (const wchar_t* character = argv[3]; *character; ++character) {
-      if (*character > 0x7f) return session.finish(3);
-      argv_sha256.push_back(static_cast<char>(*character));
-    }
-    if (!cluster::matches_launch_plugin(cluster_manifest, session.plugin_path(),
-                                        argv_sha256))
-      return session.finish(3);
-    if (const int admit_error =
-            cluster::admit_in_place_manifest_dirs(cluster_manifest))
-      return session.finish(admit_error);
-    aexcompat::worker_runtime::configure_module_audit_cluster(
-        cluster_manifest.module_bound, {});
-    aexcompat::worker_runtime::configure_module_audit_search_roots(
-        cluster::in_place_audit_roots(cluster_manifest));
-    session.set_deferred_module_release();
-    cluster_swap_context.session = &session;
-    cluster_swap_context.entry = &entry;
-    cluster_swap_context.effect_state = &effect_state;
-    cluster_swap_context.invocation = &invocation;
-    cluster_swap_context.manifest = &cluster_manifest;
-    cluster_swap_context.run_bootstrap = run_bootstrap;
-    cluster_swap_context.current_plugin_index = 0;
-    cluster_swap_context.current_global_error = global_error;
-    cluster_swap_context.current_advertised_out_flags = advertised_out_flags;
-    cluster_swap_context.current_advertised_out_flags2 = advertised_out_flags2;
-    cluster_swap_hook.context = &cluster_swap_context;
-    cluster_swap_hook.invoke = &cluster_swap_invoke;
-    cluster_swap_hook.plugin_count =
-        static_cast<int32_t>(cluster_manifest.plugins.size());
+  if (const int cluster_error = setup_cluster_swap_session(
+          is_render_worker(), invocation, argv[3], session, entry, effect_state,
+          run_bootstrap, global_error, bootstrap.advertised_out_flags,
+          bootstrap.advertised_out_flags2, make_cluster_swap_hooks(),
+          cluster_manifest, cluster_swap_context, cluster_swap_hook)) {
+    return session.finish(cluster_error);
   }
   const bool cluster_session_active = cluster_swap_context.session != nullptr;
   if (!is_rendering_worker() &&
-      (invocation.adjust_cursor_mode || invocation.draw_event_mode || invocation.click_event_mode || invocation.drag_event_mode ||
-       invocation.ui_lifecycle_mode || invocation.ui_idle_mode || invocation.ui_keydown_mode || invocation.ui_mouse_exited_mode)) {
-    int32_t event_error = -1;
-    int32_t cursor = 0;
-    int32_t event_out_flags = 0;
-    bool changed_value = false;
-    const bool registered_effect_ui = (g_custom_ui_registration.events & 4u) != 0;
-    const bool registered_layer_ui = (g_custom_ui_registration.events & 2u) != 0;
-    const bool registered_comp_ui = (g_custom_ui_registration.events & 1u) != 0;
-    if (invocation.ui_mouse_exited_mode && !registered_layer_ui && !registered_comp_ui) {
-      dispose_arbitrary_defaults(entry, input, output);
-      if (global_error == 0)
-        invoke_global_setdown(entry, input.data(), output.data());
-      return session.finish(19);
-    }
-    const char* event_target = invocation.drag_event_mode || invocation.ui_mouse_exited_mode ||
-        (!registered_effect_ui && registered_layer_ui)
-        ? "layer" : (!registered_effect_ui && !registered_layer_ui &&
-                     registered_comp_ui ? "comp" : "effect_controls");
-    if (invocation.ui_mouse_exited_mode && !registered_layer_ui) event_target = "comp";
-    bool arbitrary_values_disposed = false;
-    std::array<int32_t, 5> lifecycle_errors{-1, -1, -1, -1, -1};
-    std::array<uintptr_t, 4> plugin_state_before_close{};
-    bool lifecycle_context_stable = true;
-    bool lifecycle_host_state_cleared = false;
-    bool event_assignments_applied = !invocation.ui_event_assignment_mode;
-    g_ui_context.window_type = std::strcmp(event_target, "layer") == 0 ? 1 :
-        (std::strcmp(event_target, "comp") == 0 ? 0 : 2);
-    aexcompat::worker_runtime::ui_event_execution::Result ui_result;
-    const bool ui_dispatched = aexcompat::worker_runtime::ui_event_execution::dispatch(
-        {entry, &input, &output, params_error, parameter_count_contract_valid,
-         &invocation.ui_event_assignments, invocation.ui_event_assignment_mode, invocation.adjust_cursor_mode,
-         invocation.draw_event_mode, invocation.click_event_mode, invocation.drag_event_mode, invocation.ui_lifecycle_mode,
-         invocation.ui_idle_mode, invocation.ui_keydown_mode, invocation.ui_mouse_exited_mode, invocation.click_x, invocation.click_y,
-         invocation.drag_end_x, invocation.drag_end_y, invocation.drag_steps, invocation.keydown_code, invocation.keydown_modifiers,
-         g_ui_context.window_type, &g_ui_context_pointer, &g_ui_context,
-         g_ui_context.plugin_state.data(), reinterpret_cast<void*>(&ui_transform_point),
-         reinterpret_cast<void*>(&ui_transform_point_simple)},
-        {&invoke_entry_seh, &enter_custom_ui_context, &leave_custom_ui_context,
-         &custom_ui_context_stable, &set_custom_ui_context_tool},
-        ui_result);
-    event_error = ui_dispatched ? ui_result.event_error : -1;
-    cursor = ui_result.cursor;
-    event_out_flags = ui_result.event_out_flags;
-    changed_value = ui_result.changed_value;
-    lifecycle_errors = ui_result.lifecycle_errors;
-    plugin_state_before_close = ui_result.plugin_state_before_close;
-    lifecycle_context_stable = ui_result.lifecycle_context_stable;
-    lifecycle_host_state_cleared = ui_result.lifecycle_host_state_cleared;
-    event_assignments_applied = ui_result.event_assignments_applied;
-    g_ui_drag_requested = ui_result.drag_requested;
-    g_ui_drag_calls = ui_result.drag_calls;
-    g_ui_drag_terminated = ui_result.drag_terminated;
-    int32_t event_sequence_setdown_error = 0;
-    if (void* sequence_data = read<void*>(output, kOutSequenceData)) {
-      write<void*>(input, kInSequenceData, sequence_data);
-      uint32_t exception_code = 0;
-      event_sequence_setdown_error = invoke_sequence_selector(
-          entry, kSequenceSetdown, input.data(), output.data(), &exception_code);
-      if (exception_code != 0) event_sequence_setdown_error = 512;
-      write<void*>(input, kInSequenceData, nullptr);
-      write<void*>(output, kOutSequenceData, nullptr);
-    }
-    const auto handle_stats = statistics();
-    arbitrary_values_disposed = handle_stats.created == handle_stats.disposed + 1;
-    const bool defaults_disposed = dispose_arbitrary_defaults(entry, input, output);
-    const int32_t event_setdown_error = global_error == 0
-        ? invoke_global_setdown(entry, input.data(), output.data()) : -1;
-    if (!session.prepare_protocol_report()) return session.finish(14);
-    restore_native_stdout();
-    const bool ui_event_passed = emit_ui_event_completion_report(
-        {invocation.ui_lifecycle_mode, invocation.ui_idle_mode,
-         invocation.ui_keydown_mode, invocation.ui_mouse_exited_mode,
-         invocation.draw_event_mode, invocation.drag_event_mode,
-         invocation.click_event_mode, invocation.drag_steps,
-         invocation.keydown_code, invocation.keydown_modifiers, event_target,
-         event_error, cursor, event_out_flags, changed_value, lifecycle_errors,
-         plugin_state_before_close, lifecycle_context_stable,
-         lifecycle_host_state_cleared, event_assignments_applied,
-         arbitrary_values_disposed, defaults_disposed, drawbot_objects_empty(),
-         event_sequence_setdown_error, event_setdown_error,
-         requested_parameters_json(invocation.ui_event_assignments)});
-    return session.finish(ui_event_passed ? 0 : 20);
+      (invocation.adjust_cursor_mode || invocation.draw_event_mode ||
+       invocation.click_event_mode || invocation.drag_event_mode ||
+       invocation.ui_lifecycle_mode || invocation.ui_idle_mode ||
+       invocation.ui_keydown_mode || invocation.ui_mouse_exited_mode)) {
+    return run_ui_event_route(
+        {&invocation, entry, &input, &output, global_error, params_error,
+         parameter_count_contract_valid, &session,
+         g_custom_ui_registration.events, &g_ui_context.window_type,
+         &g_ui_context_pointer, &g_ui_context,
+         g_ui_context.plugin_state.data(),
+         reinterpret_cast<void*>(&ui_transform_point),
+         reinterpret_cast<void*>(&ui_transform_point_simple),
+         &g_ui_drag_requested, &g_ui_drag_calls, &g_ui_drag_terminated},
+        {{&invoke_entry_seh, &enter_custom_ui_context, &leave_custom_ui_context,
+          &custom_ui_context_stable, &set_custom_ui_context_tool},
+         +[](RenderEffectEntry callback, int32_t selector, void* input_ptr,
+             void* output_ptr, uint32_t* exception_code) {
+           return invoke_sequence_selector(callback, selector, input_ptr,
+                                           output_ptr, exception_code);
+         },
+         &dispose_arbitrary_defaults,
+         +[](RenderEffectEntry callback, void* input_ptr, void* output_ptr) {
+           return invoke_global_setdown(callback, input_ptr, output_ptr);
+         },
+         &restore_native_stdout, &drawbot_objects_empty,
+         &requested_parameters_json});
   }
-  const char* launch_validation_reason = nullptr;
-  aexcompat::worker_runtime::parameter_execution::AssignmentValidationFailure assignment_failure;
-  if (is_rendering_worker() && invocation.request_mode) {
-    // Preserve the original short-circuit order: record the first rejecting
-    // check without evaluating a later contract against an invalid table.
-    if (params_error != 0) launch_validation_reason = "params_setup";
-    else if (!parameter_count_contract_valid) launch_validation_reason = "parameter_count";
-    else if (!validate_requested_assignments(invocation.requested_parameters, &assignment_failure))
-      launch_validation_reason = "requested_assignment";
-    else if (!validate_external_aux_parameters()) launch_validation_reason = "external_aux";
-  }
-  if (launch_validation_reason) {
-    // Flush before plug-in teardown, which may itself fault. Only host-owned
-    // enum names and integers are emitted; never ids, paths, names or values.
-    std::cerr << "stage:session_launch_validation_end error=3 reason=" << launch_validation_reason;
-    if (assignment_failure.reason) {
-      std::cerr << " slot=" << assignment_failure.slot
-                << " kind=" << aexcompat::worker_runtime::parameter_execution::requested_kind_name(assignment_failure.kind)
-                << " param_type=" << assignment_failure.param_type
-                << " assignment_reason=" << assignment_failure.reason;
-    }
-    std::cerr << '\n' << std::flush;
-    const bool reject_smart_route = is_smart_worker() &&
-        invocation.render_session_mode && global_error == 0 && !smart_render_supported;
-    if (!reject_smart_route) {
-      dispose_arbitrary_defaults(entry, input, output);
-      if (global_error == 0)
-        invoke_global_setdown(entry, input.data(), output.data());
-      return session.finish(3);
-    }
-    // This path can only send the terminal route-mismatch response. It never
-    // dispatches a sequence/frame or accepts pixels using the invalid table.
-    // Preserve the launch rejection trace and setup errors in the final report.
+  if (const auto launch_exit = validate_render_launch(
+          {is_rendering_worker(), is_smart_worker(), &invocation, entry, &input,
+           &output, global_error, params_error, parameter_count_contract_valid,
+           bootstrap.smart_render_supported, &session},
+          {+[](const RequestedAssignments& assignments,
+               aexcompat::worker_runtime::parameter_execution::
+                   AssignmentValidationFailure* failure) {
+             return validate_requested_assignments(assignments, failure);
+           },
+           &validate_external_aux_parameters, &dispose_arbitrary_defaults,
+           +[](RenderEffectEntry callback, void* input_ptr, void* output_ptr) {
+             return invoke_global_setdown(callback, input_ptr, output_ptr);
+           }})) {
+    return *launch_exit;
   }
   const auto early_mode = aexcompat::l2mode::select_early_mode(
       invocation.auto_dialog_mode, invocation.do_dialog_mode,
@@ -2826,432 +2090,46 @@ aexcompat::worker_runtime::invocation::InvocationState invocation;
       return session.finish(aexcompat::worker_audio_session::kExitInvariantFailure);
     return session.finish(session_outcome.clean ? 0 : 20);
   }
-  std::array<int32_t, 5> lifecycle_errors{-1, -1, -1, -1, -1};
-  bool lifecycle_data_null = false;
-  bool user_changed_ok = false;
-  bool conditional_ui_ok = false;
-  if (!is_rendering_worker()) {
-    if (const auto lifecycle_exit = run_l2_parameter_lifecycle(
-            entry, input, output, global_error, params_error, lifecycle_errors,
-            lifecycle_data_null, user_changed_ok, conditional_ui_ok,
-            invocation.external_width, invocation.external_height))
-      return session.finish(*lifecycle_exit);
-  }
-  std::string case_id;
-  std::string input_hash;
-  std::string output_hash;
-  bool guards_intact = false;
-  int32_t render_width = 0;
-  int32_t render_height = 0;
-  int32_t render_rowbytes = 0;
-  std::array<int32_t, 2> thread_errors{-1, -1};
-  std::array<std::string, 2> thread_hashes{};
-  std::array<bool, 2> thread_guards{false, false};
-  bool concurrent_render = false;
-  bool persistent_sequence = false;
-  bool session_protocol_violation = false;
-  bool session_invariant_failure = false;
-  bool session_swap_failure = false;
-  bool flattened_sequence = false;
-  bool copied_flattened_sequence = false;
-  int32_t persistent_sequence_setup_error = -1;
-  int32_t persistent_sequence_setdown_error = -1;
-  std::array<int32_t, 2> persistent_frame_errors{-1, -1};
-  std::array<std::string, 2> persistent_frame_hashes{};
-  int32_t sequence_flatten_error = -1;
-  int32_t sequence_resetup_error = -1;
-  bool flattened_handle_replaced = false;
-  bool resetup_handle_replaced = false;
-  bool flattened_handle_host_disposed = false;
-  int32_t get_flattened_sequence_data_error = -1;
-  bool original_sequence_preserved = false;
-  int32_t render_error = -1;
-  aexcompat::worker_runtime::output_coverage::Result classic_output_coverage{};
-  SmartResult smart{};
-  int32_t smart_session_frames_attempted = 0;
-  int32_t smart_session_sequence_setup_error = -1;
-  int32_t smart_session_sequence_setdown_error = -1;
-  int32_t smart_session_render_error = -1;
-  bool lifetime_fault_observed = false;
-  bool suite_fault_observed = false;
-  bool handle_fault_observed = false;
-  bool world_fault_observed = false;
-  bool pixel_format_fault_observed = false;
-  bool outline_fault_observed = false;
-  bool mask_attribute_fault_observed = false;
-  bool stream_metadata_fault_observed = false;
-  bool keyframe_fault_observed = false;
-  bool dynamic_stream_fault_observed = false;
-  bool aegp_memory_fault_observed = false;
-
-  // The bootstrap cleared the active string table at its frame boundary above,
-  // but the plug-in's own RENDER selector may still look up its embedded
-  // strings (Basic_Text/Numbers/Path_Text read popup-menu ids during RENDER,
-  // not only PARAMS_SETUP), and a null active table returns null instead of the
-  // valid-table empty-string fallback, which those effects dereference and
-  // crash on (issue #1073). Re-activate the launch plug-in's table (still alive
-  // in this frame's scope) for the render dispatch and the setdown tail; a
-  // cluster swap re-activates the swapped member's own table during the
-  // session, so this only supplies the launch member's render, and GLOBAL_SETDOWN
-  // of a swapped member runs under its own table (left active by the last swap).
-  // The scope restores the thread-local to null on every exit of this function,
-  // including the case_id_rejected early returns below, so the pointer never
-  // dangles into the next invocation on this thread. The synchronous classic
-  // and smart render paths and the render session run the RENDER selector on
-  // this thread. The concurrent_render (threaded_default) path snapshots this
-  // context and activates it independently in each spawned render thread.
-  aexcompat::worker_runtime::active_plugin::Scope active_string_table_scope(
-      &aex_string_table, module);
   if (is_render_worker()) {
-    const auto dispatch = aexcompat::worker_runtime::invocation::run_classic_final_dispatch(
-        {entry, &input, &output, &invocation, argv, params_error,
-         image_render_supported, depth_supported, session_depth_ok,
-         advertised_out_flags, advertised_out_flags2, smart_render_supported,
-         cluster_session_active ? &cluster_swap_hook : nullptr, audio_effect_only});
-    if (dispatch.case_id_rejected) {
-      dispose_arbitrary_defaults(entry, input, output);
-      if (global_error == 0)
-        invoke_global_setdown(entry, input.data(), output.data());
-      return session.finish(2);
-    }
-    case_id = dispatch.case_id;
-    input_hash = dispatch.input_hash;
-    output_hash = dispatch.output_hash;
-    guards_intact = dispatch.guards_intact;
-    render_width = dispatch.render_width;
-    render_height = dispatch.render_height;
-    render_rowbytes = dispatch.render_rowbytes;
-    thread_errors = dispatch.thread_errors;
-    thread_hashes = dispatch.thread_hashes;
-    thread_guards = dispatch.thread_guards;
-    concurrent_render = dispatch.concurrent_render;
-    persistent_sequence = dispatch.persistent_sequence;
-    session_protocol_violation = dispatch.session_protocol_violation;
-    session_invariant_failure = dispatch.session_invariant_failure;
-    session_swap_failure = dispatch.session_swap_failure;
-    flattened_sequence = dispatch.flattened_sequence;
-    copied_flattened_sequence = dispatch.copied_flattened_sequence;
-    persistent_sequence_setup_error = dispatch.persistent_sequence_setup_error;
-    persistent_sequence_setdown_error = dispatch.persistent_sequence_setdown_error;
-    persistent_frame_errors = dispatch.persistent_frame_errors;
-    persistent_frame_hashes = dispatch.persistent_frame_hashes;
-    sequence_flatten_error = dispatch.sequence_flatten_error;
-    sequence_resetup_error = dispatch.sequence_resetup_error;
-    flattened_handle_replaced = dispatch.flattened_handle_replaced;
-    resetup_handle_replaced = dispatch.resetup_handle_replaced;
-    flattened_handle_host_disposed = dispatch.flattened_handle_host_disposed;
-    get_flattened_sequence_data_error = dispatch.get_flattened_sequence_data_error;
-    original_sequence_preserved = dispatch.original_sequence_preserved;
-    render_error = dispatch.render_error;
-    classic_output_coverage = dispatch.output_coverage;
-    session_dispatch_pixel_bytes = dispatch.dispatch_pixel_bytes;
-  } else if (is_smart_worker()) {
-    const auto dispatch = aexcompat::worker_runtime::invocation::run_smart_final_dispatch(
-        {entry, &input, &output, &invocation, argv, params_error,
-         image_render_supported, depth_supported, session_depth_ok,
-         advertised_out_flags, advertised_out_flags2, smart_render_supported,
-         nullptr, false, nullptr, global_error});
-    if (dispatch.case_id_rejected) {
-      dispose_arbitrary_defaults(entry, input, output);
-      if (global_error == 0)
-        invoke_global_setdown(entry, input.data(), output.data());
-      return session.finish(2);
-    }
-    case_id = dispatch.case_id;
-    smart = dispatch.smart;
-    lifetime_fault_observed = dispatch.lifetime_fault_observed;
-    session_protocol_violation = dispatch.session_protocol_violation;
-    session_invariant_failure = dispatch.session_invariant_failure;
-    smart_session_frames_attempted = dispatch.session_frames_attempted;
-    smart_session_sequence_setup_error = dispatch.session_sequence_setup_error;
-    smart_session_sequence_setdown_error = dispatch.session_sequence_setdown_error;
-    smart_session_render_error = dispatch.session_render_error;
-    session_dispatch_pixel_bytes = dispatch.dispatch_pixel_bytes;
-  }
-  if (is_render_worker()) drain_async_layer_requests();
-  // After cluster swaps, `entry` is the CURRENT plug-in's entry (or null when
-  // its entrypoint never resolved) and its GLOBAL_SETUP status lives in the
-  // swap context; the launch plug-in's global_error no longer describes it.
-  const int32_t effective_global_error =
-      cluster_session_active ? cluster_swap_context.current_global_error : global_error;
-  const bool arbitrary_defaults_disposed =
-      !entry || dispose_arbitrary_defaults(entry, input, output);
-  std::cerr << "stage:global_setdown_begin\n" << std::flush;
-  const int32_t setdown_error = effective_global_error == 0 && entry
-      ? invoke_global_setdown(entry, input.data(), output.data()) : -1;
-  dispose_all_live_handles();
-  handle_reclamation_scope.reclaim();
-  bool plugin_world_fault =
-      aexcompat::world_registry::statistics().invalid_operations != 0;
-  // Smart-worker fault-injection probes as a handler table (issue #171):
-  // each requested mode runs its verifier in the same order as before.
-  const struct SmartFaultProbe {
-    bool requested;
-    bool (*verify)();
-    bool* observed;
-  } smart_fault_probes[] = {
-      {invocation.suite_release_without_acquire_mode,
-       &verify_suite_release_without_acquire_rejected, &suite_fault_observed},
-      {invocation.handle_resize_while_locked_mode,
-       &verify_handle_resize_while_locked_rejected, &handle_fault_observed},
-      {invocation.world_double_dispose_mode,
-       &verify_world_double_dispose_rejected, &world_fault_observed},
-      {invocation.world_allocation_limit_mode,
-       &verify_world_allocation_limit_rejected, &world_fault_observed},
-      {invocation.pixel_format_registry_mode,
-       &verify_pixel_format_registry_rejection, &pixel_format_fault_observed},
-      {invocation.outline_mutation_mode,
-       &verify_outline_mutation_rejection, &outline_fault_observed},
-      {invocation.mask_attribute_mode,
-       &verify_mask_attribute_and_ownership_rejection, &mask_attribute_fault_observed},
-      {invocation.stream_metadata_ownership_mode,
-       &verify_stream_metadata_and_ownership_rejection, &stream_metadata_fault_observed},
-      {invocation.keyframe_ownership_mode,
-       &verify_keyframe_ownership_rejection, &keyframe_fault_observed},
-      {invocation.dynamic_stream_tree_mode,
-       &verify_dynamic_stream_tree_rejection, &dynamic_stream_fault_observed},
-      {invocation.aegp_memory_strings_mode,
-       &verify_aegp_memory_and_strings_rejection, &aegp_memory_fault_observed},
-  };
-  if (is_smart_worker())
-    for (const auto& probe : smart_fault_probes)
-      if (probe.requested) *probe.observed = probe.verify();
-  std::cerr << "stage:global_setdown_end error=" << setdown_error << "\n" << std::flush;
-  // A swap failure still gets the completion report below; only its exit code
-  // is dedicated (25), so a terminal-audit rejection must not pre-empt it
-  // with the generic module-audit code here.
-  const auto world_faults_before_providers =
-      aexcompat::world_registry::statistics().invalid_operations;
-  const bool protocol_report_ready = session.prepare_protocol_report();
-  plugin_world_fault = plugin_world_fault ||
-      aexcompat::world_registry::statistics().invalid_operations != world_faults_before_providers;
-  if (!protocol_report_ready && !session_swap_failure)
-    return session.finish(14);
-  if (is_render_worker()) {
-  restore_native_stdout();
-  ClassicCompletionInputs classic_inputs;
-  classic_inputs.render_error = render_error;
-  classic_inputs.output_coverage = classic_output_coverage;
-  classic_inputs.global_error = global_error;
-  classic_inputs.params_error = params_error;
-  classic_inputs.setdown_error = setdown_error;
-  classic_inputs.parameter_count_contract_valid = parameter_count_contract_valid;
-  classic_inputs.guards_intact = guards_intact;
-  classic_inputs.arbitrary_defaults_disposed = arbitrary_defaults_disposed;
-  // A session can serve the requested depth by conversion even when the
-  // active plug-in did not advertise it. The advertised fields in a cluster
-  // report describe the current member, not the launch member.
-  classic_inputs.depth_supported =
-      invocation.render_session_mode ? session_depth_ok : depth_supported;
-  classic_inputs.advertised_depth_supported = cluster_session_active
-      ? aexcompat::worker_runtime::effect_bootstrap::dispatch_pixel_bytes(
-            invocation.external_pixel_bytes,
-            cluster_swap_context.current_advertised_out_flags,
-            cluster_swap_context.current_advertised_out_flags2) == invocation.external_pixel_bytes
-      : depth_supported;
-  classic_inputs.dispatch_pixel_bytes = session_dispatch_pixel_bytes;
-  classic_inputs.session_pixel_bytes =
-      invocation.render_session_mode ? invocation.external_pixel_bytes : 0;
-  classic_inputs.advertised_out_flags = cluster_session_active
-      ? cluster_swap_context.current_advertised_out_flags : advertised_out_flags;
-  classic_inputs.advertised_out_flags2 = cluster_session_active
-      ? cluster_swap_context.current_advertised_out_flags2 : advertised_out_flags2;
-  classic_inputs.image_render_supported = image_render_supported;
-  classic_inputs.nop_render_advertised = nop_render_advertised;
-  classic_inputs.input_write_advertised = input_write_advertised;
-  classic_inputs.expand_buffer_advertised = expand_buffer_advertised;
-  classic_inputs.shrink_buffer_advertised = shrink_buffer_advertised;
-  classic_inputs.case_id = case_id;
-  classic_inputs.input_hash = input_hash;
-  classic_inputs.output_hash = output_hash;
-  classic_inputs.render_width = render_width;
-  classic_inputs.render_height = render_height;
-  classic_inputs.render_rowbytes = render_rowbytes;
-  classic_inputs.thread_errors = thread_errors;
-  classic_inputs.thread_hashes = thread_hashes;
-  classic_inputs.thread_guards = thread_guards;
-  classic_inputs.concurrent_render = concurrent_render;
-  classic_inputs.persistent_sequence = persistent_sequence;
-  classic_inputs.persistent_sequence_setup_error = persistent_sequence_setup_error;
-  classic_inputs.persistent_sequence_setdown_error = persistent_sequence_setdown_error;
-  classic_inputs.persistent_frame_errors = persistent_frame_errors;
-  classic_inputs.persistent_frame_hashes = persistent_frame_hashes;
-  classic_inputs.flattened_sequence = flattened_sequence;
-  classic_inputs.sequence_flatten_error = sequence_flatten_error;
-  classic_inputs.sequence_resetup_error = sequence_resetup_error;
-  classic_inputs.flattened_handle_replaced = flattened_handle_replaced;
-  classic_inputs.resetup_handle_replaced = resetup_handle_replaced;
-  classic_inputs.flattened_handle_host_disposed = flattened_handle_host_disposed;
-  classic_inputs.copied_flattened_sequence = copied_flattened_sequence;
-  classic_inputs.get_flattened_sequence_data_error = get_flattened_sequence_data_error;
-  classic_inputs.original_sequence_preserved = original_sequence_preserved;
-  classic_inputs.frame_return_message.assign(
-      reinterpret_cast<const char*>(output.data() + kOutMessage),
-      strnlen_s(reinterpret_cast<const char*>(output.data() + kOutMessage), 256));
-  classic_inputs.request_mode = invocation.request_mode;
-  classic_inputs.requested_parameters = &invocation.requested_parameters;
-  classic_inputs.downsample_x = {static_cast<int32_t>(g_downsample_x.numerator),
-                                 static_cast<int32_t>(g_downsample_x.denominator)};
-  classic_inputs.downsample_y = {static_cast<int32_t>(g_downsample_y.numerator),
-                                 static_cast<int32_t>(g_downsample_y.denominator)};
-  classic_inputs.pixel_aspect_ratio = {static_cast<int32_t>(g_pixel_aspect_ratio.numerator),
-                                       static_cast<int32_t>(g_pixel_aspect_ratio.denominator)};
-  classic_inputs.resolution = {
-      g_full_resolution_width > 0 ? g_full_resolution_width : invocation.external_width,
-      g_full_resolution_height > 0 ? g_full_resolution_height : invocation.external_height};
-  classic_inputs.context_head = {read<int32_t>(input, kInQuality), read<int32_t>(input, kInNumParams),
-      read<int32_t>(input, kInLocalTimeStep), read<int32_t>(input, abi_contract::IN_FIELD_OFFSET),
-      read<int32_t>(input, abi_contract::IN_SHUTTER_ANGLE_OFFSET), read<int32_t>(input, abi_contract::IN_SHUTTER_PHASE_OFFSET)};
-  classic_inputs.context_zoom = {read<int32_t>(input, abi_contract::IN_WIDTH_OFFSET), read<int32_t>(input, abi_contract::IN_HEIGHT_OFFSET)};
-  classic_inputs.context_origin = {read<int32_t>(input, abi_contract::IN_PRE_EFFECT_SOURCE_ORIGIN_X_OFFSET), read<int32_t>(input, abi_contract::IN_PRE_EFFECT_SOURCE_ORIGIN_Y_OFFSET)};
-  // Through the generated contract, like the two sites that write the field
-  // (worker_classic_render_runtime.cpp, worker_smart_dispatch.cpp): a
-  // regeneration that moved it would otherwise leave the reader describing
-  // whatever now lives at 276 while the writers followed the move.
-  classic_inputs.context_extent = {
-      read<int32_t>(input, aexcompat::abi::x86_64_windows::IN_OUTPUT_ORIGIN_X_OFFSET),
-      read<int32_t>(input, aexcompat::abi::x86_64_windows::IN_OUTPUT_ORIGIN_Y_OFFSET)};
-  emit_classic_completion_report(classic_inputs);
-  } else if (is_smart_worker()) {
-  restore_native_stdout();
-  SmartCompletionInputs smart_inputs;
-  smart_inputs.smart = &smart;
-  smart_inputs.lifetime_fault_observed = lifetime_fault_observed;
-  smart_inputs.suite_fault_observed = suite_fault_observed;
-  smart_inputs.handle_fault_observed = handle_fault_observed;
-  smart_inputs.world_fault_observed = world_fault_observed;
-  smart_inputs.pixel_format_fault_observed = pixel_format_fault_observed;
-  smart_inputs.outline_fault_observed = outline_fault_observed;
-  smart_inputs.mask_attribute_fault_observed = mask_attribute_fault_observed;
-  smart_inputs.stream_metadata_fault_observed = stream_metadata_fault_observed;
-  smart_inputs.keyframe_fault_observed = keyframe_fault_observed;
-  smart_inputs.dynamic_stream_fault_observed = dynamic_stream_fault_observed;
-  smart_inputs.aegp_memory_fault_observed = aegp_memory_fault_observed;
-  smart_inputs.global_error = global_error;
-  smart_inputs.params_error = params_error;
-  smart_inputs.setdown_error = setdown_error;
-  smart_inputs.advertised_out_flags = advertised_out_flags;
-  smart_inputs.advertised_out_flags2 = advertised_out_flags2;
-  smart_inputs.parameter_count_contract_valid = parameter_count_contract_valid;
-  smart_inputs.arbitrary_defaults_disposed = arbitrary_defaults_disposed;
-  // Session conversion serves the requested depth even when the plug-in did
-  // not advertise it; keep the raw advertisement separate from that result.
-  smart_inputs.depth_supported =
-      invocation.render_session_mode ? session_depth_ok : depth_supported;
-  smart_inputs.advertised_depth_supported = depth_supported;
-  smart_inputs.dispatch_pixel_bytes = session_dispatch_pixel_bytes;
-  smart_inputs.session_pixel_bytes =
-      invocation.render_session_mode ? invocation.external_pixel_bytes : 0;
-  smart_inputs.image_render_supported = image_render_supported;
-  smart_inputs.smart_render_supported = smart_render_supported;
-  smart_inputs.nop_render_advertised = nop_render_advertised;
-  smart_inputs.input_write_advertised = input_write_advertised;
-  smart_inputs.request_mode = invocation.request_mode;
-  smart_inputs.session_mode = invocation.render_session_mode;
-  smart_inputs.session_frames_attempted = smart_session_frames_attempted;
-  smart_inputs.session_sequence_setup_error = smart_session_sequence_setup_error;
-  smart_inputs.session_sequence_setdown_error = smart_session_sequence_setdown_error;
-  smart_inputs.session_render_error = smart_session_render_error;
-  smart_inputs.session_protocol_violation = session_protocol_violation;
-  smart_inputs.session_invariant_failure = session_invariant_failure;
-  smart_inputs.case_id = case_id;
-  smart_inputs.external_size = {invocation.external_width, invocation.external_height};
-  smart_inputs.requested_parameters = &invocation.requested_parameters;
-  smart_inputs.downsample_x = {static_cast<int32_t>(g_downsample_x.numerator),
-                               static_cast<int32_t>(g_downsample_x.denominator)};
-  smart_inputs.downsample_y = {static_cast<int32_t>(g_downsample_y.numerator),
-                               static_cast<int32_t>(g_downsample_y.denominator)};
-  smart_inputs.pixel_aspect_ratio = {static_cast<int32_t>(g_pixel_aspect_ratio.numerator),
-                                     static_cast<int32_t>(g_pixel_aspect_ratio.denominator)};
-  smart_inputs.resolution = {
-      g_full_resolution_width > 0 ? g_full_resolution_width : invocation.external_width,
-      g_full_resolution_height > 0 ? g_full_resolution_height : invocation.external_height};
-  smart_inputs.context_head = {read<int32_t>(input, kInQuality), read<int32_t>(input, kInNumParams),
-      read<int32_t>(input, kInLocalTimeStep), read<int32_t>(input, abi_contract::IN_FIELD_OFFSET),
-      read<int32_t>(input, abi_contract::IN_SHUTTER_ANGLE_OFFSET), read<int32_t>(input, abi_contract::IN_SHUTTER_PHASE_OFFSET)};
-  smart_inputs.context_zoom = {read<int32_t>(input, abi_contract::IN_WIDTH_OFFSET), read<int32_t>(input, abi_contract::IN_HEIGHT_OFFSET)};
-  smart_inputs.context_origin = {read<int32_t>(input, abi_contract::IN_PRE_EFFECT_SOURCE_ORIGIN_X_OFFSET), read<int32_t>(input, abi_contract::IN_PRE_EFFECT_SOURCE_ORIGIN_Y_OFFSET)};
-  smart_inputs.context_extent = {
-      read<int32_t>(input, aexcompat::abi::x86_64_windows::IN_OUTPUT_ORIGIN_X_OFFSET),
-      read<int32_t>(input, aexcompat::abi::x86_64_windows::IN_OUTPUT_ORIGIN_Y_OFFSET)};
-  emit_smart_completion_report(smart_inputs);
-  std::cout.flush();
-  } else {
-  report(global_error == 0 && params_error == 0 ? "selectors_completed" : "selector_error",
-         global_error, params_error, setdown_error, output, about_message, lifecycle_errors, lifecycle_data_null);
-  }
-  if (is_render_worker()) {
-    // Session fail-closed self-termination paths keep dedicated exit codes so
-    // the broker can distinguish protocol violations (23), host-protection
-    // invariant failures (24), and cluster swap failures (25, closure-session
-    // design §7: quiescence/setdown/unload/audit; a contamination-suspect
-    // abort, not a crash) from ordinary render failures (21).
-    const int session_exit = session_swap_failure ? 25
-        : session_protocol_violation ? 23
-        : session_invariant_failure ? 24
-        : global_error == 0 && params_error == 0 && parameter_count_contract_valid &&
-              ((image_render_supported &&
-                (invocation.render_session_mode ? session_depth_ok
-                                                : depth_supported)) ||
-               audio_effect_only) &&
-              render_error == 0 && guards_intact &&
-              handle_lifetimes_balanced() && world_lifetimes_balanced() && !plugin_world_fault &&
-              async_receipt_lifetimes_balanced() &&
-              async_layer_requests_balanced() &&
-              gpu_memory_lifetimes_balanced() &&
-              audio_handle_lifetimes_balanced() &&
-              audio_telemetry().invalid_operations == 0 &&
-              param_checkouts_balanced() &&
-              ((!g_render_click_enabled && !g_render_draw_enabled) ||
-               g_render_ui_context_closed)
-          ? 0 : 21;
-    if (invocation.render_session_mode && protocol_report_ready)
-      session.terminate_after_protocol_report(session_exit);
-    if (session_swap_failure) return session.finish_integrated_report(session_exit);
-    if (session_protocol_violation || session_invariant_failure)
-      return session.finish(session_exit);
-    // An AUDIO_EFFECT_ONLY session succeeds by passthrough (issue #1048):
-    // there is no video selector to support, so its exit is decided by the
-    // session mechanics alone, like any other render.
-    return session.finish(session_exit);
+    return run_classic_render_route(
+        {&entry, &input, &output, &invocation, argv, &bootstrap, &session,
+         &handle_reclamation_scope, &aex_string_table, module,
+         &cluster_swap_context, &cluster_swap_hook, cluster_session_active},
+        {make_render_common_hooks(), &drain_async_layer_requests});
   }
   if (is_smart_worker()) {
-    // The smart session shares the render worker's dedicated fail-closed exit
-    // codes: protocol violations (23) and host-protection invariant failures
-    // (24) stay distinguishable from ordinary smart failures (22).
-    if (invocation.render_session_mode) {
-      // Frame-local selector errors were reported through frame_done and the
-      // broker owned the continue decision; only session mechanics and host
-      // state cleanliness decide the exit.
-      const int session_exit = session_protocol_violation ? 23
-          : session_invariant_failure ? 24
-          : global_error == 0 && params_error == 0 && parameter_count_contract_valid &&
-        image_render_supported && session_depth_ok && smart_render_supported &&
-        smart_session_render_error == 0 && smart.guards_intact &&
-        handle_lifetimes_balanced() && world_lifetimes_balanced() && !plugin_world_fault &&
-        gpu_memory_lifetimes_balanced() &&
-        audio_handle_lifetimes_balanced() && audio_telemetry().invalid_operations == 0 &&
-        param_checkouts_balanced() &&
-        ((!g_render_click_enabled && !g_render_draw_enabled) ||
-         g_render_ui_context_closed) ? 0 : 22;
-      session.terminate_after_protocol_report(session_exit);
-    }
-    if (session_protocol_violation) return session.finish(23);
-    if (session_invariant_failure) return session.finish(24);
-    return session.finish(global_error == 0 && params_error == 0 && parameter_count_contract_valid &&
-      image_render_supported && depth_supported && smart.pre_error == 0 && smart.render_error == 0 &&
-      smart.gpu_setup_error == 0 && smart.gpu_setdown_error == 0 &&
-      smart.rects_valid && smart.guards_intact &&
-      handle_lifetimes_balanced() && world_lifetimes_balanced() && !plugin_world_fault &&
-      gpu_memory_lifetimes_balanced() &&
-      audio_handle_lifetimes_balanced() && audio_telemetry().invalid_operations == 0 &&
-      param_checkouts_balanced() &&
-      ((!g_render_click_enabled && !g_render_draw_enabled) ||
-       g_render_ui_context_closed) ? 0 : 22);
+    return run_smart_render_route(
+        {entry, &input, &output, &invocation, argv, &bootstrap, &session,
+         &handle_reclamation_scope, &aex_string_table, module},
+        {make_render_common_hooks(),
+         {&verify_suite_release_without_acquire_rejected,
+          &verify_handle_resize_while_locked_rejected,
+          &verify_world_double_dispose_rejected,
+          &verify_world_allocation_limit_rejected,
+          &verify_pixel_format_registry_rejection,
+          &verify_outline_mutation_rejection,
+          &verify_mask_attribute_and_ownership_rejection,
+          &verify_stream_metadata_and_ownership_rejection,
+          &verify_keyframe_ownership_rejection,
+          &verify_dynamic_stream_tree_rejection,
+          &verify_aegp_memory_and_strings_rejection}});
   }
-  return session.finish(global_error == 0 && params_error == 0 && parameter_count_contract_valid &&
-      user_changed_ok && conditional_ui_ok && about_error == 0 && lifecycle_data_null &&
-      std::all_of(lifecycle_errors.begin(), lifecycle_errors.end(), [](auto error) { return error == 0; }) ? 0 : 20);
+  return run_discovery_selector_route(
+      {entry, &input, &output, &invocation, &bootstrap, &about_message,
+       &session, &handle_reclamation_scope, &aex_string_table, module},
+      {&run_l2_parameter_lifecycle, &dispose_arbitrary_defaults,
+       +[](RenderEffectEntry callback, void* input_ptr, void* output_ptr) {
+         return invoke_global_setdown(callback, input_ptr, output_ptr);
+       },
+       &dispose_all_live_handles,
+       +[](const char* status, int32_t global_err, int32_t params_err,
+           int32_t setdown_err, const RenderBufferOut& out_buf,
+           const std::string& about_msg,
+           const std::array<int32_t, 5>& lifecycle_errs,
+           bool lifecycle_null) {
+         report(status, global_err, params_err, setdown_err, out_buf,
+                about_msg, lifecycle_errs, lifecycle_null);
+       }});
 }
 
 int aexcompat::worker_target::run(Kind kind, int argc, wchar_t** argv) {

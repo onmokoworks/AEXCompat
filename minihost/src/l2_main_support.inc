@@ -2481,6 +2481,8 @@ bool conditional_ui_definitions_usable() {
   return !g_query_dynamic_flags_advertised || g_query_dynamic_flags_error == 0;
 }
 
+#undef entry
+
 
 
 
