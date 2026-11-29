@@ -29,7 +29,6 @@ dependencies = [
 name = "aexcompat-broker"
 version = "0.1.0"
 dependencies = [
- "aexcompat-host-core",
  "image",
  "object",
  "rand",
@@ -40,13 +39,6 @@ dependencies = [
  "tracing-subscriber",
  "windows",
  "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "aexcompat-host-core"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]

@@ -7,7 +7,6 @@ single aggregate runner.
 """
 
 import json
-import os
 import subprocess
 
 import pytest
@@ -103,7 +102,6 @@ def test_aegp_pf_matte_rejects_missing_owned_authority():
     "executable",
     (
         pytest.param("l2_mode_execution_selftest.exe", id="l2-mode-execution"),
-        pytest.param("rust_host_core_abi_selftest.exe", id="rust-host-core-abi"),
         pytest.param(
             "worker_aegp_entry_guard_selftest.exe",
             id="worker-aegp-entry-guard",
@@ -154,21 +152,3 @@ def test_temporal_checkout_report_standalone_selftest():
         "rejected_temporal_layer_checkouts": 17,
         "rejected_temporal_parameter_checkouts": 23,
     }
-
-
-def test_rust_host_core_ffi_dual_run_selftest():
-    profile = os.environ.get("AEXCOMPAT_CARGO_PROFILE", "release")
-    host_core_ffi = ROOT / "broker" / "target" / profile / "aexcompat_host_core_ffi.dll"
-    assert host_core_ffi.is_file(), f"missing host-core FFI DLL: {host_core_ffi}"
-    completed = subprocess.run(
-        [str(locate("rust_host_core_ffi_dual_run_selftest.exe")), str(host_core_ffi)],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert completed.returncode == 0, {
-        "stdout": completed.stdout,
-        "stderr": completed.stderr,
-    }
-    assert completed.stdout.strip() == "rust_host_core_ffi_dual_run_selftest: ok"

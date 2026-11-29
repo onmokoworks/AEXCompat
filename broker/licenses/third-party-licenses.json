@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "cargo_about_version": "0.9.1",
-  "cargo_lock_sha256": "4c36248af29709120ae3497386f1067d861dbe7aedf009a5222f4f200acb3e5f",
+  "cargo_lock_sha256": "c028d0fe938ac25bbf58b97e037442e222393ff8498eaa63ff75279fb3eb3f67",
   "targets": [
     "x86_64-pc-windows-msvc",
     "aarch64-apple-darwin",
