@@ -2,6 +2,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from _native_selftest import WORKER, locate
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tools" / "build-pf-effect-sequence-data-abi-probe.ps1"
 REPORT = ROOT / "target" / "pf-effect-sequence-data-abi-probe-build" / "pf-effect-sequence-data-abi.json"
@@ -18,11 +20,7 @@ def test_sdk_abi_probe_compiles_and_confirms_frozen_single_slot_suite():
     assert report["types"]["PF_ConstHandle"] == 8
 
 def test_native_selftest_covers_pre_setup_foreign_null_and_stale_handles():
-    worker = ROOT / "target" / "minihost-build" / "aex_worker.exe"
-    if not worker.exists():
-        worker = ROOT / "target" / "minihost-build" / "Release" / "aex_worker.exe"
-    if not worker.exists():
-        worker = ROOT / "target" / "minihost-timed-layers" / "Release" / "aex_worker.exe"
+    worker = locate(WORKER)
     result = subprocess.run([str(worker), "--kind", "discovery",
                              "--self-test-pf-effect-sequence-data-suite"],
                             cwd=ROOT, check=True, capture_output=True, text=True, timeout=30)

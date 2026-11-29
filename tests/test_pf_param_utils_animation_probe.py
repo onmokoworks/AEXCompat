@@ -1,8 +1,8 @@
 import json
-import os
 import subprocess
 from pathlib import Path
 
+from _native_selftest import WORKER, locate
 from _render_session import HARNESS
 
 from PIL import Image
@@ -12,16 +12,6 @@ SCRIPT = ROOT / "tools/build-pf-param-utils-animation-probe.ps1"
 PROBE = ROOT / "target/pf-param-utils-animation-probe-build/Release/pf_param_utils_animation_probe.aex"
 
 
-def _worker():
-    configured = os.environ.get("AEXCOMPAT_RENDER_WORKER")
-    candidates = [Path(configured) if configured else None,
-                  ROOT / "target/minihost-build-v18/Release/aex_worker.exe",
-                  ROOT / "target/minihost-build-v18/aex_worker.exe"]
-    return next((path for path in candidates if path and path.is_file()), None)
-
-
-
-
 def test_probe_builds():
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT)],
                    cwd=ROOT, check=True, timeout=180)
@@ -29,8 +19,7 @@ def test_probe_builds():
 
 
 def test_real_aex_animation_sidecar_adversarial_probe(tmp_path):
-    worker = _worker()
-    assert worker is not None, "build the VS2022 C++ render worker first"
+    locate(WORKER, "AEXCOMPAT_RENDER_WORKER")
     assert PROBE.is_file(), "run the focused build test first"
     assert HARNESS.is_file(), "build the broker Release harness first"
     input_path = tmp_path / "input.png"

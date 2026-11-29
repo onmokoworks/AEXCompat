@@ -1,11 +1,12 @@
 import ctypes
 import json
-import os
 import struct
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from _native_selftest import WORKER, locate
 
 ROOT = Path(__file__).resolve().parents[1]
 MEMBERS = [
@@ -25,24 +26,8 @@ MEMBERS = [
 ROUTE_FOR_NAME = {"render": "classic", "l2": "discovery", "smart": "smart"}
 
 
-def worker(name):
-    configured = os.environ.get(f"AEXCOMPAT_{name.upper()}_WORKER")
-    candidates = [
-        Path(configured) if configured else None,
-        ROOT / "target" / "minihost-timed-layers" / "Release" / "aex_worker.exe",
-        ROOT / "target" / "minihost-build-v18" / "Release" / "aex_worker.exe",
-        ROOT / "target" / "minihost-build-v18" / "aex_worker.exe",
-    ]
-    return next((path for path in candidates if path and path.is_file()), None)
-
-
-
-
-
-
 def test_color_settings_runtime_matrix():
-    executable = worker("render")
-    assert executable is not None, "build aex_worker.exe (pwsh -File tools/build-native.ps1) before running the focused runtime test"
+    executable = locate(WORKER, "AEXCOMPAT_RENDER_WORKER")
     completed = subprocess.run(
         [str(executable), "--kind", "classic", "--self-test-pf-color-settings-suite6"],
         cwd=ROOT,
@@ -62,11 +47,7 @@ def test_color_settings_runtime_matrix():
 
 def test_color_settings_selftest_available_on_l2_and_smart_workers():
     for name in ("l2", "smart"):
-        executable = worker(name)
-        assert executable is not None, (
-            f"build aex_worker.exe (pwsh -File tools/build-native.ps1) before "
-            "running the focused runtime test"
-        )
+        executable = locate(WORKER, f"AEXCOMPAT_{name.upper()}_WORKER")
         completed = subprocess.run(
             [str(executable), "--kind", ROUTE_FOR_NAME[name], "--self-test-pf-color-settings-suite6"],
             cwd=ROOT,
@@ -80,8 +61,7 @@ def test_color_settings_selftest_available_on_l2_and_smart_workers():
 
 
 def test_generated_linear_icc_with_independent_binary_parser():
-    executable = worker("render")
-    assert executable is not None
+    executable = locate(WORKER, "AEXCOMPAT_RENDER_WORKER")
     completed = subprocess.run(
         [str(executable), "--kind", "classic", "--self-test-pf-color-settings-suite6"],
         cwd=ROOT, text=True, capture_output=True, timeout=30, check=False,
@@ -135,7 +115,7 @@ def test_generated_linear_icc_with_independent_binary_parser():
 
 
 def test_generated_linear_icc_is_accepted_by_windows_wcs(tmp_path):
-    executable = worker("render")
+    executable = locate(WORKER, "AEXCOMPAT_RENDER_WORKER")
     completed = subprocess.run(
         [str(executable), "--kind", "classic", "--self-test-pf-color-settings-suite6"],
         cwd=ROOT, text=True, capture_output=True, timeout=30, check=False,

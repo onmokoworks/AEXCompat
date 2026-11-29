@@ -5,6 +5,8 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from _native_selftest import WORKER, locate
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads(
@@ -24,17 +26,13 @@ def reject_duplicate_keys(pairs):
     return result
 
 
-def worker_path(name: str = "aex_worker.exe") -> Path:
+def worker_path(name: str = WORKER) -> Path:
     configured = os.environ.get("AEXCOMPAT_SCENE_MODEL_BUILD")
-    candidates = [
-        Path(configured) / name if configured else None,
-        ROOT / "build" / "issue26-scene-model" / "Release" / name,
-        ROOT / "target" / "minihost-build" / "Release" / name,
-        ROOT / "target" / "minihost-build" / name,
-    ]
-    found = next((path for path in candidates if path and path.is_file()), None)
-    assert found is not None, f"build the production worker first: {name}"
-    return found
+    if configured:
+        candidate = Path(configured) / name
+        if candidate.is_file():
+            return candidate
+    return locate(name)
 
 
 def test_scene_model_schema_is_valid() -> None:

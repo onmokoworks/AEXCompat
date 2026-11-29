@@ -14,21 +14,25 @@ behaviour rather than just labelling it.
 """
 
 import json
+import os
 import subprocess
-from pathlib import Path
+
+import pytest
+
+from _native_selftest import ROOT, WORKER, WORKER_KINDS, locate
 
 
-ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / "target" / "minihost-build"
-WORKER = BUILD / "aex_worker.exe"
-KINDS = ("discovery", "classic", "smart")
+KINDS = WORKER_KINDS
 
 
-def _run_route(kind: str, flag: str) -> subprocess.CompletedProcess:
-    assert WORKER.exists(), "build the worker before running the native test"
+def _run_route(
+    kind: str, flag: str, *, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
+    worker = locate(WORKER)
     return subprocess.run(
-        [str(WORKER), "--kind", kind, flag],
+        [str(worker), "--kind", kind, flag],
         cwd=ROOT,
+        env=env,
         capture_output=True,
         text=True,
         timeout=60,
@@ -464,3 +468,345 @@ def test_memory_fill_preserves_initialized_bytes_and_detects_reads():
 def test_redundant_param_checkin_preserves_ownership_and_fresh_cases() -> None:
     for _ in _all_workers("--self-test-redundant-param-checkin", "redundant_param_checkin"):
         pass
+
+
+@pytest.mark.parametrize(
+    ("kinds", "flag", "expected"),
+    (
+        pytest.param(
+            KINDS,
+            "--self-test-aefx-ace-suite1",
+            {"aefx_ace_suite1": "passed"},
+            id="aefx-ace-suite1",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-aegp-get-effect-camera",
+            {
+                "aegp_get_effect_camera": "passed",
+                "camera_slot": 3,
+                "camera_offset_x64": 24,
+                "matrix_slot": 4,
+                "matrix_offset_x64": 32,
+                "classic": "tested",
+                "smart": "tested",
+            },
+            id="aegp-get-effect-camera",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-aegp-layer-suite1",
+            {"aegp_layer_suite1_slots": "passed"},
+            id="aegp-layer-suite1",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-aegp-persistent-data-suite3",
+            {"aegp_persistent_data_suite3": "passed"},
+            id="aegp-persistent-data-suite3",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-aegp-persistent-data-suite4",
+            {"aegp_persistent_data_suite4": "passed"},
+            id="aegp-persistent-data-suite4",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-flt-blur-suite1",
+            {"flt_blur_suite1": "passed"},
+            id="flt-blur-suite1",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-pf-private-effect-suite",
+            {
+                "pf_private_effect_suite": "passed",
+                "versions": [3, 5, 6],
+                "published_slots": 32,
+                "host_table_slots": 10,
+                "implemented_slots": [2, 3],
+            },
+            id="pf-private-effect-suite",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-pipl-entrypoint",
+            {
+                "pipl_entrypoint": "passed",
+                "kind_discriminator": True,
+                "code_win64_x86": True,
+                "bounded": True,
+                "aegp_not_effect": True,
+            },
+            id="pipl-entrypoint",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-plugin-data-entrypoint",
+            {
+                "plugin_data_entrypoint": "passed",
+                "v2": True,
+                "v1_fallback": True,
+                "multi_effect": True,
+                "bounded": True,
+                "fail_closed": True,
+            },
+            id="plugin-data-entrypoint",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-pf-checkout-intersection",
+            {"pf_checkout_intersection": "passed"},
+            id="pf-checkout-intersection",
+        ),
+        pytest.param(
+            KINDS,
+            "--self-test-pf-smart-geometry-rects",
+            {"pf_smart_geometry_rects": "passed"},
+            id="pf-smart-geometry-rects",
+        ),
+        pytest.param(
+            ("classic", "smart"),
+            "--self-test-pf-fill-matte-legacy",
+            {"pf_fill_matte_legacy_callbacks": "passed"},
+            id="pf-fill-matte-legacy",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-aegp-world-suite3",
+            {"aegp_world_suite3": "passed"},
+            id="aegp-world-suite3",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-headless-system-sound-suppression",
+            {
+                "headless_system_sound_suppression": "passed",
+                "process_local": True,
+                "dialog_containment_unchanged": True,
+            },
+            id="headless-system-sound-suppression",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-ae-channel-native-provider",
+            {
+                "pf_ae_channel_native_provider": "passed",
+                "coverage_depths": [8, 16, 32],
+                "mfr_checkouts": 2048,
+                "fabricated_planes": False,
+            },
+            id="pf-ae-channel-native-provider",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-ae-channel-suite",
+            {"pf_ae_channel_suite": "passed"},
+            id="pf-ae-channel-suite",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-color-param-suite",
+            {"pf_color_param_suite": "passed"},
+            id="pf-color-param-suite",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-color-suite",
+            {"pf_color_suite": "passed"},
+            id="pf-color-suite",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-iterate",
+            {"pf_iterate_suite": "passed"},
+            id="pf-iterate",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-mask-composition",
+            {
+                "pf_mask_composition": "passed",
+                "composition_calls": 10,
+                "balanced": True,
+            },
+            id="pf-mask-composition",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-param-utils-suite",
+            {"pf_param_utils_suite3": "passed"},
+            id="pf-param-utils-suite",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-path-data-hardening",
+            {
+                "pf_path_data_hardening": "passed",
+                "created": 6,
+                "disposed": 6,
+                "live": 0,
+                "balanced": True,
+            },
+            id="pf-path-data-hardening",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-pixel-data",
+            {"pf_pixel_data_suite": "passed"},
+            id="pf-pixel-data",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-utils-handle-callbacks",
+            {
+                "pf_utils_handle_callbacks": "passed",
+                "reached_via_in_data_utils": True,
+                "offsets": [160, 168, 176, 184, 440, 464],
+            },
+            id="pf-utils-handle-callbacks",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-world-transform-affine",
+            {"world_transform_affine": "passed"},
+            id="world-transform-affine",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-world-transform-blend",
+            {"world_transform_blend": "passed"},
+            id="world-transform-blend",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-world-transform-composite",
+            {"world_transform_composite_rect": "passed"},
+            id="world-transform-composite",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-world-transform-convolve",
+            {"world_transform_convolve": "passed"},
+            id="world-transform-convolve",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-world-transform-transfer-mask",
+            {"world_transform_transfer_mask": "passed"},
+            id="world-transform-transfer-mask",
+        ),
+        pytest.param(
+            ("classic",),
+            "--self-test-pf-world-registry",
+            {
+                "pf_world_registry": "passed",
+                "double_dispose_rejected": True,
+                "world_value_semantics": True,
+                "allocation_limit_rejected": True,
+                "owned_snapshot_atomic": True,
+                "concurrent_snapshot_dispose": True,
+                "live_count": 0,
+                "live_bytes": 0,
+            },
+            id="pf-world-registry",
+        ),
+    ),
+)
+def test_worker_selftest_exact_report(
+    kinds: tuple[str, ...], flag: str, expected: dict
+) -> None:
+    for kind in kinds:
+        completed = _run_route(kind, flag)
+        assert completed.returncode == 0, completed.stderr or completed.stdout
+        assert json.loads(completed.stdout) == expected, kind
+
+
+def test_render_output_safety_on_all_workers() -> None:
+    for kind, report in _all_workers(
+        "--self-test-render-output-safety", "render_output_safety"
+    ):
+        assert report["cleanup_selector"] == "SMART_PRE_RENDER_CLEANUP", kind
+        assert report["cleanup_error"] == 512, kind
+        assert report["cleanup_calls"] == 1, kind
+        assert report["guard_pages"] is True, kind
+        assert report["overrun_beyond_64_detected"] is True, kind
+
+
+def test_aegp_async_receipt_runtime_lifecycle() -> None:
+    report = _passing_report(
+        "classic", "--self-test-aegp-async-receipt", "aegp_async_receipt"
+    )
+    assert report["created"] == report["checked_in"] == 4
+    assert report["live"] == 0
+    assert report["live_bytes"] == 0
+    assert report["invalid_operations"] >= 4
+
+
+def test_aegp_render_options_suite1_runtime_matrix() -> None:
+    temp = ROOT / "target" / "tmp"
+    temp.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["TEMP"] = env["TMP"] = str(temp)
+    completed = _run_route(
+        "classic", "--self-test-aegp-render-options-suite1", env=env
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    report = json.loads(completed.stdout)
+    assert report["aegp_render_options_suite1"] == "passed"
+    assert report["created"] == report["disposed"] == 38
+    assert report["live"] == 0
+    assert report["receipts_created"] == report["receipts_checked_in"] == 7
+    assert report["invalid_operations"] >= 9
+    assert report["baseline_argb8"] == [123, 59, 177, 157]
+    assert report["time_argb8"] == [72, 8, 24, 56]
+    assert report["downsample_argb8"] == [170, 110, 235, 198]
+    assert report["roi_outside_argb8"] == [0, 0, 0, 0]
+    assert report["roi_inside_argb8"] == [134, 76, 177, 162]
+    assert report["field_excluded_argb8"] == [0, 0, 0, 0]
+    assert report["matte_argb8"] == [255, 59, 177, 157]
+    assert report["argb16"] == [31611, 15163, 45489, 40349]
+    assert report["argb32f"] == pytest.approx(
+        [123 / 255, 59 / 255, 177 / 255, 157 / 255], abs=1e-7
+    )
+
+
+def test_aegp_item_staged_worlds_pixel_oracle() -> None:
+    completed = _run_route("classic", "--self-test-aegp-item-staged-worlds")
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+
+    def reject_duplicate_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            assert key not in result, f"duplicate JSON key: {key}"
+            result[key] = value
+        return result
+
+    report = json.loads(completed.stdout, object_pairs_hook=reject_duplicate_keys)
+    assert report["aegp_item_staged_worlds"] == "passed"
+    assert report["immutable_stage"] is True
+    assert report["reentrant_render_used"] is False
+    assert report["published"] >= 4
+    assert report["cache_hits"] >= 9
+    assert report["cache_misses"] >= 4
+    assert report["cycles_rejected"] >= 1
+    assert report["exact_hits"] > 0
+    assert report["hold_hits"] > 0
+    assert report["nearest_hits"] > 0
+    assert report["direct_cycles_rejected"] > 0
+    assert report["indirect_cycles_rejected"] > 0
+    assert report["depth_limit_rejections"] > 0
+    assert report["stage_limit_rejections"] > 0
+    assert report["effect_boundary_rejections"] > 0
+    assert report["partial_failures"] > 0
+    assert report["cleanup_count"] > 0
+    assert report["in_flight"] == 0
+    assert report["max_in_flight"] >= 2
+    assert report["registered_items"] == 0
+    assert report["cached_stages"] == 0
+    assert report["cached_bytes"] == 0
+    assert report["last_trace_hash"] != 0
+    assert report["last_stage_identity_hash"] != 0
+    assert report["last_resolved_stages"] == 8
+    assert report["max_resolved_depth"] >= 2
