@@ -1,0 +1,6 @@
+# Use the rust-lld linker bundled with the pinned Rust toolchain on Windows MSVC
+# to speed up incremental and CI relinks without requiring an external LLVM
+# install or nightly flags. Setting `linker` (rather than `rustflags`) ensures
+# this configuration is not overridden if `RUSTFLAGS` is set in the environment.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
