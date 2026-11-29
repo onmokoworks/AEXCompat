@@ -696,13 +696,6 @@ std::optional<int> dispatch_worker_selftests(int argc, wchar_t** argv) {
         &aexcompat::render_pixel_transport::verify_pixel_depth_conform,
         &aexcompat::worker_runtime::effect_bootstrap::
             verify_dispatch_pixel_depth_rule}});
-  // Compatibility anchors for selftests whose command catalog now lives in
-  // worker_fixed_selftest_routing.cpp.
-  // --self-test-world-transform-affine
-  // --self-test-world-transform-blend
-  // --self-test-world-transform-transfer-mask
-  // L"--self-test-pf-checkout-intersection"
-  // L"--self-test-pf-smart-geometry-rects"
   if (fixed_selftest.handled) return fixed_selftest.exit_code;
   const auto parameter_selftest =
       aexcompat::worker_runtime::parameter_selftests::dispatch(
