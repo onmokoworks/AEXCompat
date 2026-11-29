@@ -47,10 +47,20 @@ cache.
 Re-probe generated C++ compiler metadata and clean-build the whole tree while
 preserving CMakeCache options. Use this for an existing Ninja cache whose MSVC
 include prefix was captured under a different console encoding. Cannot be
-combined with Target: a partial rebuild could leave mixed ABI objects behind.
+combined with Target or WorkerOnly: a partial rebuild could leave mixed ABI
+objects behind.
+
+.PARAMETER WorkerOnly
+When building `minihost`, configure with `-DAEXCOMPAT_BUILD_TESTS=OFF` so only
+`aex_worker.exe` (and its runtime core) is built, skipping standalone selftests
+and test fixtures. Cannot be combined with `-Target`, `-RepairHeaderDependencies`,
+or a non-`minihost` `-Source`.
 
 .EXAMPLE
 pwsh -File tools\build-native.ps1
+
+.EXAMPLE
+pwsh -File tools\build-native.ps1 -WorkerOnly
 
 .EXAMPLE
 pwsh -File tools\build-native.ps1 -Source instruments -Target trace_writer_selftest
@@ -62,7 +72,8 @@ param(
     [string[]]$Target,
     [string]$CompileCache,
     [switch]$Configure,
-    [switch]$RepairHeaderDependencies
+    [switch]$RepairHeaderDependencies,
+    [switch]$WorkerOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,6 +110,20 @@ if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) {
 # session and hoping the set is complete.
 $cmakeCache = Join-Path $BuildDir 'CMakeCache.txt'
 $configureNeeded = $Configure -or -not (Test-Path -LiteralPath $cmakeCache -PathType Leaf)
+
+if ($WorkerOnly) {
+    if ($Source -ne 'minihost') {
+        throw '-WorkerOnly is only supported when -Source is minihost'
+    }
+    if ($RepairHeaderDependencies) {
+        throw '-WorkerOnly cannot be combined with -RepairHeaderDependencies (repair requires a whole-tree build)'
+    }
+    if ($Target) {
+        throw '-WorkerOnly cannot be combined with -Target'
+    }
+}
+
+$desiredBuildTests = if ($WorkerOnly) { 'OFF' } else { 'ON' }
 
 if ($RepairHeaderDependencies) {
     if ($Target) { throw '-RepairHeaderDependencies requires a whole-tree build (omit -Target)' }
@@ -189,11 +214,24 @@ if (-not $configureNeeded -and $PSBoundParameters.ContainsKey('CompileCache')) {
     }
 }
 
+if (-not $configureNeeded -and $Source -eq 'minihost') {
+    $match = Select-String -LiteralPath $cmakeCache `
+        -Pattern '^AEXCOMPAT_BUILD_TESTS:[^=]*=(.*)$' | Select-Object -First 1
+    $recorded = if ($match) { $match.Matches[0].Groups[1].Value.ToUpperInvariant() } else { 'ON' }
+    if ($recorded -ne $desiredBuildTests) {
+        Write-Host "reconfiguring: AEXCOMPAT_BUILD_TESTS was '$recorded', now '$desiredBuildTests'"
+        $configureNeeded = $true
+    }
+}
+
 $steps = @()
 if ($configureNeeded) {
     # Not $configure: PowerShell variables are case-insensitive, so that name is
     # the -Configure switch parameter and assigning a string to it throws.
     $configureStep = "cmake -S `"$sourceDir`" -B `"$BuildDir`" -G Ninja -DCMAKE_BUILD_TYPE=Release"
+    if ($Source -eq 'minihost') {
+        $configureStep += " -DAEXCOMPAT_BUILD_TESTS=$desiredBuildTests"
+    }
     if ($PSBoundParameters.ContainsKey('CompileCache')) {
         $configureStep += " -DAEXCOMPAT_COMPILE_CACHE=`"$CompileCache`""
     }

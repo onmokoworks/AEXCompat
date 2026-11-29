@@ -58,6 +58,29 @@ project(AEXCompatMinihost LANGUAGES CXX)
 # runs against this build directory in CI right after the build.
 set(AEXCOMPAT_COMPILE_CACHE "" CACHE STRING
     "Compiler cache to run each compile through (e.g. sccache). Empty disables it.")
+option(AEXCOMPAT_BUILD_TESTS
+    "Build minihost standalone selftests and test fixtures" ON)
+set(AEXCOMPAT_ENABLE_PCH "AUTO" CACHE STRING
+    "Enable Precompiled Headers for aex_worker_runtime_core (AUTO, ON, OFF). AUTO enables PCH when AEXCOMPAT_COMPILE_CACHE is empty.")
+set_property(CACHE AEXCOMPAT_ENABLE_PCH PROPERTY STRINGS AUTO ON OFF)
+
+string(STRIP "${AEXCOMPAT_ENABLE_PCH}" AEXCOMPAT_ENABLE_PCH_NORMALIZED)
+string(TOUPPER "${AEXCOMPAT_ENABLE_PCH_NORMALIZED}" AEXCOMPAT_ENABLE_PCH_NORMALIZED)
+if(AEXCOMPAT_ENABLE_PCH_NORMALIZED STREQUAL "ON")
+  set(AEXCOMPAT_USE_PCH ON)
+elseif(AEXCOMPAT_ENABLE_PCH_NORMALIZED STREQUAL "OFF")
+  set(AEXCOMPAT_USE_PCH OFF)
+elseif(AEXCOMPAT_ENABLE_PCH_NORMALIZED STREQUAL "AUTO")
+  if(AEXCOMPAT_COMPILE_CACHE)
+    set(AEXCOMPAT_USE_PCH OFF)
+  else()
+    set(AEXCOMPAT_USE_PCH ON)
+  endif()
+else()
+  message(FATAL_ERROR
+    "Invalid AEXCOMPAT_ENABLE_PCH='${AEXCOMPAT_ENABLE_PCH}'. Expected AUTO, ON, or OFF.")
+endif()
+message(STATUS "aex_worker_runtime_core PCH: ${AEXCOMPAT_USE_PCH} (AEXCOMPAT_ENABLE_PCH=${AEXCOMPAT_ENABLE_PCH_NORMALIZED})")
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja" AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
   set(CMAKE_CXX_COMPILER_LAUNCHER
       "${CMAKE_COMMAND}" -E env "VSLANG=${AEXCOMPAT_VSLANG}")
@@ -397,9 +420,6 @@ set_source_files_properties(src/aegp/worker_aegp_compute_cache.cpp
   PROPERTIES COMPILE_OPTIONS "/EHsc")
 set_source_files_properties(src/l2_main.cpp PROPERTIES OBJECT_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/l2_main_support.inc;${CMAKE_CURRENT_SOURCE_DIR}/src/l2_main_entry.inc")
-set_source_files_properties(
-  ../tests/native/worker_aegp_compute_cache_selftest.cpp
-  PROPERTIES COMPILE_OPTIONS "/EHsc")
 
 # Keep a recorded "clean" honest. A configure run only re-runs when something in
 # `CMAKE_CONFIGURE_DEPENDS` changes, so without this an edit after a clean
@@ -429,16 +449,35 @@ target_include_directories(aex_worker_runtime_core PRIVATE
   ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 target_compile_definitions(aex_worker_runtime_core PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX AEXCOMPAT_COMPILE_AEGP_SCENE_CALLBACKS=1)
 target_link_libraries(aex_worker_runtime_core PRIVATE aexcompat_trace_writer)
-
-# Static archive over the core objects so standalone selftest / probe targets
-# link only the core objects they reference without recompiling minihost/src
-# per target (issue #1916). `aex_worker` still consumes
-# $<TARGET_OBJECTS:aex_worker_runtime_core> directly so every core object is
-# unconditionally linked into the worker binary.
-add_library(aex_worker_runtime_core_lib STATIC
-  $<TARGET_OBJECTS:aex_worker_runtime_core>)
-target_link_libraries(aex_worker_runtime_core_lib PUBLIC
-  bcrypt aexcompat_trace_writer)
+if(AEXCOMPAT_USE_PCH)
+  target_precompile_headers(aex_worker_runtime_core PRIVATE
+    <windows.h>
+    <algorithm>
+    <array>
+    <atomic>
+    <cctype>
+    <cmath>
+    <cstddef>
+    <cstdint>
+    <cstdio>
+    <cstdlib>
+    <cstring>
+    <filesystem>
+    <fstream>
+    <functional>
+    <limits>
+    <map>
+    <memory>
+    <mutex>
+    <optional>
+    <sstream>
+    <string>
+    <string_view>
+    <unordered_map>
+    <utility>
+    <vector>
+  )
+endif()
 
 # One worker executable, one link step (issue #1495). It used to be three --
 # aex_l2_worker, aex_render_worker, aex_smart_worker -- differing only by the
@@ -448,23 +487,39 @@ target_link_libraries(aex_worker_runtime_core_lib PUBLIC
 # routes it did not name. Selecting the route at runtime removes the way to
 # express a half-built set.
 add_executable(aex_worker src/worker_main_entry.cpp $<TARGET_OBJECTS:aex_worker_runtime_core>)
-add_library(worker_unhandled_thread_fault_fixture SHARED
-  ../tests/native/worker_unhandled_thread_fault_fixture.cpp)
-target_compile_features(worker_unhandled_thread_fault_fixture PRIVATE cxx_std_17)
-target_compile_definitions(worker_unhandled_thread_fault_fixture PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-add_dependencies(aex_worker worker_unhandled_thread_fault_fixture)
-add_library(worker_discovery_handle_fixture MODULE
-  ../tests/native/worker_discovery_handle_fixture.cpp
-  ../tests/native/worker_discovery_handle_fixture.rc)
-target_compile_features(worker_discovery_handle_fixture PRIVATE cxx_std_17)
-target_include_directories(worker_discovery_handle_fixture PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
-set_target_properties(worker_discovery_handle_fixture PROPERTIES PREFIX "" SUFFIX ".aex")
-add_dependencies(aex_worker worker_discovery_handle_fixture)
 target_compile_features(aex_worker PRIVATE cxx_std_17)
 target_include_directories(aex_worker PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
 target_compile_definitions(aex_worker PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(aex_worker PRIVATE bcrypt aexcompat_trace_writer)
+
+if(AEXCOMPAT_BUILD_TESTS)
+  set_source_files_properties(
+    ../tests/native/worker_aegp_compute_cache_selftest.cpp
+    PROPERTIES COMPILE_OPTIONS "/EHsc")
+
+  # Static archive over the core objects so standalone selftest / probe targets
+  # link only the core objects they reference without recompiling minihost/src
+  # per target (issue #1916). `aex_worker` still consumes
+  # $<TARGET_OBJECTS:aex_worker_runtime_core> directly so every core object is
+  # unconditionally linked into the worker binary.
+  add_library(aex_worker_runtime_core_lib STATIC
+    $<TARGET_OBJECTS:aex_worker_runtime_core>)
+  target_link_libraries(aex_worker_runtime_core_lib PUBLIC
+    bcrypt aexcompat_trace_writer)
+
+  add_library(worker_unhandled_thread_fault_fixture SHARED
+    ../tests/native/worker_unhandled_thread_fault_fixture.cpp)
+  target_compile_features(worker_unhandled_thread_fault_fixture PRIVATE cxx_std_17)
+  target_compile_definitions(worker_unhandled_thread_fault_fixture PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+  add_dependencies(aex_worker worker_unhandled_thread_fault_fixture)
+  add_library(worker_discovery_handle_fixture MODULE
+    ../tests/native/worker_discovery_handle_fixture.cpp
+    ../tests/native/worker_discovery_handle_fixture.rc)
+  target_compile_features(worker_discovery_handle_fixture PRIVATE cxx_std_17)
+  target_include_directories(worker_discovery_handle_fixture PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
+  set_target_properties(worker_discovery_handle_fixture PROPERTIES PREFIX "" SUFFIX ".aex")
+  add_dependencies(aex_worker worker_discovery_handle_fixture)
 
 function(aexcompat_add_native_selftest target_name source_file)
   cmake_parse_arguments(PARSE_ARGV 2 ARG
@@ -689,3 +744,4 @@ target_include_directories(worker_non_smart_params_error_fixture PRIVATE ${AEXCO
 target_compile_features(worker_non_smart_params_error_fixture PRIVATE cxx_std_17)
 target_compile_definitions(worker_non_smart_params_error_fixture PRIVATE AEXCOMPAT_FIXTURE_PARAMS_ERROR=4)
 set_target_properties(worker_non_smart_params_error_fixture PROPERTIES PREFIX "" SUFFIX ".aex")
+endif()
