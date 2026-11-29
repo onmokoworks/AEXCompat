@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from _compile_cache import compile_and_link
+from _compile_cache import compile_and_link, minihost_include_args
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +20,7 @@ def test_temporal_checkout_report_keeps_legacy_and_separates_ledgers(tmp_path):
         compiler,
         [ROOT / "tests" / "native" / "worker_temporal_checkout_report_selftest.cpp"],
         executable,
-        compile_args=("-std=c++17", "-I", str(ROOT / "minihost" / "src")),
+        compile_args=("-std=c++17", *minihost_include_args(ROOT)),
     )
     completed = subprocess.run(
         [str(executable)], check=True, text=True, capture_output=True

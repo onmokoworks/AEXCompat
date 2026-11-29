@@ -25,16 +25,16 @@ from pathlib import Path
 
 import pytest
 
-from _compile_cache import portable_cxx_flags
+from _compile_cache import minihost_include_args, portable_cxx_flags
 from _native_selftest import ROOT, locate_optional
 
 NAME = "worker_cross_thread_dispatch_world_selftest.exe"
 SOURCES = (
     Path("tests") / "native" / "worker_cross_thread_dispatch_world_selftest.cpp",
-    Path("minihost") / "src" / "worker_world_safety.cpp",
+    Path("minihost") / "src" / "render" / "worker_world_safety.cpp",
     # world_safety's register_world gives each handed-out world AE's PF_World
     # shape behind reserved_long4 (issue #1276).
-    Path("minihost") / "src" / "worker_pf_world_facade.cpp",
+    Path("minihost") / "src" / "pf" / "worker_pf_world_facade.cpp",
 )
 
 
@@ -46,7 +46,7 @@ def _build_portable(tmp_path: Path) -> Path:
         )
     output = tmp_path / "worker_cross_thread_dispatch_world_selftest"
     subprocess.run(
-        [compiler, "-std=c++17", *portable_cxx_flags(), "-D__cdecl=", "-I", str(ROOT / "minihost" / "src")]
+        [compiler, "-std=c++17", *portable_cxx_flags(), "-D__cdecl=", *minihost_include_args(ROOT)]
         + [str(ROOT / source) for source in SOURCES]
         + ["-o", str(output)],
         check=True,

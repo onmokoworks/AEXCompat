@@ -6,6 +6,35 @@ from pathlib import Path
 
 from _msvc_compile import require_sccache
 
+MINIHOST_SRC_SUBDIRS: tuple[str, ...] = (
+    "",
+    "aegp",
+    "pf",
+    "smart",
+    "gpu",
+    "render",
+    "params",
+    "suites",
+    "l2",
+)
+
+
+def minihost_include_dirs(root: Path) -> tuple[Path, ...]:
+    """Return every include directory under `minihost/src`."""
+    base = root / "minihost" / "src"
+    return tuple(base / subdir if subdir else base for subdir in MINIHOST_SRC_SUBDIRS)
+
+
+def minihost_include_args(root: Path, *, style: str = "posix") -> list[str]:
+    """Return compiler `-I` (or MSVC `/I`) arguments for `minihost/src`."""
+    args: list[str] = []
+    for directory in minihost_include_dirs(root):
+        if style == "msvc":
+            args.append(f'/I"{directory}"')
+        else:
+            args.extend(["-I", str(directory)])
+    return args
+
 
 def compiler_argv(compiler: str) -> list[str]:
     """Return a compiler argv prefix with the explicitly configured cache."""
