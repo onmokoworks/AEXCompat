@@ -174,10 +174,13 @@
 #include "worker_render_receipts.hpp"
 #include "worker_target.hpp"
 #include "worker_system_sound_suppression.hpp"
+#include "worker_l2_bootstrap.hpp"
+#include "worker_l2_callback_selftests.hpp"
+#include "worker_l2_entrypoint.hpp"
 
 
-// Split as textual implementation fragments to preserve this ABI-sensitive
-// worker as one translation unit while keeping each handwritten file reviewable.
+// Entry wiring and remaining host adapters share these implementation fragments.
+// Cohesive subsystems compile separately through the worker_l2_* interfaces above.
 
 namespace abi_contract = aexcompat::abi::x86_64_windows;
 
