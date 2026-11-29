@@ -1,17 +1,12 @@
 pub mod after_effects_install;
-pub mod cli_operation;
 pub mod cluster_manifest;
 pub mod companion_manifest;
 pub mod cuda_compute_probe;
 pub mod decoded_image;
-pub mod fixture_profiles;
 pub mod gpu_platform_collector;
 pub mod gpu_runtime_policy_generator;
-pub mod host_core;
 pub mod image_render;
 pub mod installed_runtime_roots;
-#[cfg(windows)]
-pub mod l2;
 pub mod mask_scene;
 pub mod memory_diagnostics;
 pub mod memory_fill;
@@ -25,9 +20,6 @@ pub mod parameter_limits;
 pub mod performance_diagnostics;
 pub mod plugin_dependency_closure;
 pub mod pnp_opencl_runtime_collector;
-#[cfg(windows)]
-pub mod render;
-pub mod render_approval;
 #[path = "image_render/artifacts.rs"]
 pub mod render_artifacts;
 pub mod render_differential;
@@ -44,8 +36,6 @@ pub mod secure_launch;
 #[cfg(windows)]
 pub mod selftest;
 pub mod session_dependency_manifest;
-#[cfg(windows)]
-pub mod smart;
 pub mod staging_trust;
 #[cfg(any(test, feature = "test-pe-fixtures"))]
 pub mod test_pe;

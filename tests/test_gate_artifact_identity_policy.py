@@ -64,28 +64,3 @@ def test_glator_gate_records_rebuilt_artifacts_before_driver_validation(
     assert "Expected exactly one authenticated nvoglv64.dll" in output
     for payload in artifacts.values():
         assert hashlib.sha256(payload).hexdigest() in output
-
-
-def test_maskoffset_gate_records_rebuilt_artifacts_before_approval_validation(
-    tmp_path: Path,
-) -> None:
-    artifacts = {
-        "broker/target/release/broker.exe": b"rebuilt broker",
-        "target/minihost-build/aex_worker.exe": b"rebuilt SmartFX worker",
-        "target/render-requests/maskoffset-color-fill-20260713-001.json": b"rebuilt request",
-    }
-    for relative, payload in artifacts.items():
-        _write(tmp_path, relative, payload)
-    _write(
-        tmp_path,
-        "target/smart-allowlist/maskoffset.active.local.json",
-        b'{"entries":[]}',
-    )
-
-    result = _run_copied_gate(tmp_path, "run-maskoffset-smartfx-render-gate.ps1")
-    output = result.stdout + result.stderr
-
-    assert result.returncode != 0
-    assert "Exactly one MaskOffset approval is required" in output
-    for payload in artifacts.values():
-        assert hashlib.sha256(payload).hexdigest() in output

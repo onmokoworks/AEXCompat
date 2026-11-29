@@ -844,7 +844,6 @@ fn frame_deadline_check_covers_exactly_the_commands_that_read_the_override() {
         "--render-differential",
         "--render-performance-diagnostics",
         "--render-memory-diagnostics",
-        "--render-scattermap-fixture",
         "--inspect-experimental",
         "--compare-images",
         "--trigger-experimental-button",

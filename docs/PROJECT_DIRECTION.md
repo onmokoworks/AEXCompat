@@ -40,10 +40,10 @@ This is not an immediate attempt to recreate the complete After Effects applicat
 Rust desktop harness / CLI
         |
         v
-Rust broker: request validation, identity checks, sealed transport
+Rust broker: request validation, recorded identity, isolated launch
         |
         v
-Restricted worker process
+Isolated worker process (Job Object + private desktop)
         |
         v
 Clean-room C++ Effect host: selectors, PF worlds, parameters, suites
@@ -53,13 +53,13 @@ Selected AEX -> validated image/audio/report output
 ```
 
 - `broker/crates/harness`: AEX、入力画像、パラメーター、レンダー経路を選択するデスクトップUIとCLI。
-- `broker/crates/broker`: 入力検証、AEX/workerの同一性確認、依存DLL manifest、隔離起動、出力検証。
+- `broker/crates/broker`: 入力検証、実ロードAEX/workerのハッシュ記録、依存DLL検索パス解決、隔離起動、出力検証。
 - `minihost`: Effect Main を呼び出し、AE Effect API ABIとSuiteを提供するC++ホスト。
 - `instruments`: SDK ABI、Suite、selector lifecycleを測定する自己作成AEXとネイティブプローブ。
 - `tests` と `analysis`: 契約テスト、実行証拠、AEオラクル結果、既知の境界。
 
 - `broker/crates/harness`: Desktop UI and CLI for selecting an AEX, input images, parameters, and render paths.
-- `broker/crates/broker`: Input validation, AEX/worker identity verification, dependency manifests, isolated launch, and output validation.
+- `broker/crates/broker`: Input validation, loaded AEX/worker digest recording, dependency search-dir resolution, isolated launch, and output validation.
 - `minihost`: C++ host that invokes Effect Main and supplies the AE Effect API ABI and suites.
 - `instruments`: Self-authored AEX and native probes for measuring SDK ABI, suites, and selector lifecycles.
 - `tests` and `analysis`: Contract tests, runtime evidence, AE oracle results, and known boundaries.
@@ -98,13 +98,13 @@ Selected AEX -> validated image/audio/report output
 
 ### 4.3 隔離と検証 / Isolation and Validation
 
-- AEX本体、隣接依存DLL、workerをSHA-256とmanifestで固定し、起動直前にも同一性を再検証します。
-- broker所有のsealed load treeとtransportを使い、restricted token、ACL、job object、timeoutを適用します。
+- 実ロードしたAEX本体、隣接依存DLL、workerのSHA-256とloaded-module listを実行ごとに記録します（起動前の承認ゲートや事前ハッシュ一致強制は行いません）。
+- 別プロセスのワーカーを kill-on-close Job Object（メモリ上限付き）とモーダルダイアログ掃引付きプライベートデスクトップ内で起動します。
 - pixel guard、サイズ・stride・形式、module audit、selector timeline、suite lease、exit classificationを検証します。
 - 未知AEXの互換性メタデータ差は警告として保持しつつ、クラッシュやメモリ境界違反は成功扱いしません。
 
-- The AEX binary, adjacent dependency DLLs, and workers are pinned by SHA-256 and manifests, with identity revalidated immediately before launch.
-- Broker-owned sealed load trees and transport use restricted tokens, ACLs, job objects, and timeouts.
+- The SHA-256 digests and loaded-module list of the actually loaded AEX binary, adjacent dependency DLLs, and worker are recorded on every run (without launch-precondition approval gates or enforced pre-selection hash matching).
+- Separate worker processes run inside a kill-on-close Job Object with a memory limit and a private desktop with modal-dialog sweep.
 - Pixel guards, dimensions, stride, format, module audits, selector timelines, suite leases, and exit classifications are validated.
 - Compatibility metadata differences from unknown AEX files are retained as warnings, while crashes and memory-boundary violations never count as success.
 
