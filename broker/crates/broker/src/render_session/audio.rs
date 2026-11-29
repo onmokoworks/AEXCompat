@@ -1,4 +1,31 @@
-use super::*;
+use super::protocol::{
+    FrameWait, MAX_MESSAGE_BYTES, PROCESS_EXIT_DRAIN, PROTOCOL_VERSION, SessionEvent,
+    SessionInvalidation, invalid,
+};
+use super::session::{CLOSE_COLLECT_TIMEOUT, CollectedExit, POST_TERMINATION_COLLECT_TIMEOUT};
+use super::shared_memory::{
+    HEADER_BYTES, MAGIC_OFFSET, SECTION_HARD_CAP_BYTES, SessionTransport, VERSION_OFFSET,
+    align_slot,
+};
+use super::transport::{OwnedHandle, inheritable_pipe, inheritable_security, read_exact_handle};
+use crate::image_render::{
+    InteractiveParameter, decode_sha256_hex, encode_default_interactive_payload,
+    isolated_worker_diagnostics,
+};
+use crate::secure_image_dispatch::{ApprovedImageArtifact, SecureImageDispatch, WorkerKind};
+use crate::secure_launch::SecureSessionProcess;
+use crate::windows_process::SessionChildHandles;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::ptr::null;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use std::{fs, io, thread};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
+};
 
 // ---------------------------------------------------------------------------
 // Audio render session (protocol §10). Independent of the image session above;

@@ -1,4 +1,25 @@
-use super::*;
+use super::protocol::{
+    FrameWait, MAX_DISCOVERY_MESSAGE_BYTES, PROCESS_EXIT_DRAIN, PROTOCOL_VERSION, SessionEvent,
+    SessionInvalidation, invalid,
+};
+use super::session::{CLOSE_COLLECT_TIMEOUT, CollectedExit, POST_TERMINATION_COLLECT_TIMEOUT};
+use super::shared_memory::{HEADER_BYTES, SessionTransport};
+use super::transport::{OwnedHandle, inheritable_pipe, inheritable_security, read_exact_handle};
+use crate::image_render::isolated_worker_diagnostics;
+use crate::secure_image_dispatch::{ApprovedImageArtifact, WorkerKind};
+use crate::secure_launch::SecureSessionProcess;
+use crate::windows_process::SessionChildHandles;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::ptr::null;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use std::{io, thread};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
+};
 
 // ---------------------------------------------------------------------------
 // Discovery session (issue #405, docs/CLOSURE_SESSION_PROTOCOL_2026-07-23.md
