@@ -390,6 +390,16 @@ target_include_directories(aex_worker_runtime_core PRIVATE "${CMAKE_CURRENT_BINA
 target_compile_definitions(aex_worker_runtime_core PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX AEXCOMPAT_COMPILE_AEGP_SCENE_CALLBACKS=1)
 target_link_libraries(aex_worker_runtime_core PRIVATE aexcompat_trace_writer)
 
+# Static archive over the core objects so standalone selftest / probe targets
+# link only the core objects they reference without recompiling minihost/src
+# per target (issue #1916). `aex_worker` still consumes
+# $<TARGET_OBJECTS:aex_worker_runtime_core> directly so every core object is
+# unconditionally linked into the worker binary.
+add_library(aex_worker_runtime_core_lib STATIC
+  $<TARGET_OBJECTS:aex_worker_runtime_core>)
+target_link_libraries(aex_worker_runtime_core_lib PUBLIC
+  bcrypt aexcompat_trace_writer)
+
 # One worker executable, one link step (issue #1495). It used to be three --
 # aex_l2_worker, aex_render_worker, aex_smart_worker -- differing only by the
 # Kind their five-line entry passed in. Building one of those targets
@@ -415,85 +425,67 @@ target_compile_features(aex_worker PRIVATE cxx_std_17)
 target_compile_definitions(aex_worker PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(aex_worker PRIVATE bcrypt aexcompat_trace_writer)
 
-add_executable(worker_report_json_selftest
-    ../tests/native/worker_report_json_selftest.cpp
-    src/worker_report.cpp
-    src/native_stdout_guard.cpp)
-target_compile_features(worker_report_json_selftest PRIVATE cxx_std_17)
-target_include_directories(worker_report_json_selftest PRIVATE src)
+function(aexcompat_add_native_selftest target_name source_file)
+  cmake_parse_arguments(PARSE_ARGV 2 ARG
+    "NO_CORE_LIB;UNDEBUG;NO_WIN32_DEFS"
+    ""
+    "EXTRA_SOURCES;INCLUDE_DIRS;LINK_LIBRARIES;DEPENDS")
+  if(ARG_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR
+      "aexcompat_add_native_selftest(${target_name}): unexpected arguments: ${ARG_UNPARSED_ARGUMENTS}")
+  endif()
+  if(ARG_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR
+      "aexcompat_add_native_selftest(${target_name}): keywords missing values: ${ARG_KEYWORDS_MISSING_VALUES}")
+  endif()
+  add_executable(${target_name} "${source_file}" ${ARG_EXTRA_SOURCES})
+  target_compile_features(${target_name} PRIVATE cxx_std_17)
+  target_include_directories(${target_name} PRIVATE src ${ARG_INCLUDE_DIRS})
+  if(NOT ARG_NO_WIN32_DEFS)
+    target_compile_definitions(${target_name} PRIVATE
+      UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+  endif()
+  if(ARG_UNDEBUG)
+    target_compile_options(${target_name} PRIVATE /UNDEBUG)
+  endif()
+  if(NOT ARG_NO_CORE_LIB)
+    target_link_libraries(${target_name} PRIVATE aex_worker_runtime_core_lib)
+  endif()
+  if(ARG_LINK_LIBRARIES)
+    target_link_libraries(${target_name} PRIVATE ${ARG_LINK_LIBRARIES})
+  endif()
+  if(ARG_DEPENDS)
+    add_dependencies(${target_name} ${ARG_DEPENDS})
+  endif()
+endfunction()
 
-add_executable(l2_mode_execution_selftest
-    ../tests/native/l2_mode_execution_selftest.cpp
-    src/l2_mode_execution.cpp)
-target_compile_features(l2_mode_execution_selftest PRIVATE cxx_std_17)
-target_include_directories(l2_mode_execution_selftest PRIVATE src)
-target_compile_options(l2_mode_execution_selftest PRIVATE /UNDEBUG)
+aexcompat_add_native_selftest(worker_report_json_selftest
+  ../tests/native/worker_report_json_selftest.cpp
+  NO_WIN32_DEFS)
 
-add_executable(worker_temporal_checkout_report_selftest
-    ../tests/native/worker_temporal_checkout_report_selftest.cpp)
-target_compile_features(worker_temporal_checkout_report_selftest PRIVATE cxx_std_17)
-target_include_directories(worker_temporal_checkout_report_selftest PRIVATE src)
+aexcompat_add_native_selftest(l2_mode_execution_selftest
+  ../tests/native/l2_mode_execution_selftest.cpp
+  NO_WIN32_DEFS UNDEBUG)
 
-add_executable(worker_pf_ansi_diagnostics_selftest
-    ../tests/native/worker_pf_ansi_diagnostics_selftest.cpp
-    src/worker_pf_ansi_runtime.cpp)
-target_compile_features(worker_pf_ansi_diagnostics_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_pf_ansi_diagnostics_selftest PRIVATE
-    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_pf_ansi_diagnostics_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_temporal_checkout_report_selftest
+  ../tests/native/worker_temporal_checkout_report_selftest.cpp
+  NO_CORE_LIB NO_WIN32_DEFS)
 
-add_executable(worker_classic_suite_report_selftest
-    ../tests/native/worker_classic_suite_report_selftest.cpp
-    $<TARGET_OBJECTS:aex_worker_runtime_core>)
-target_compile_features(worker_classic_suite_report_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_classic_suite_report_selftest PRIVATE
-    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_classic_suite_report_selftest PRIVATE src)
-target_link_libraries(worker_classic_suite_report_selftest PRIVATE
-    bcrypt aexcompat_trace_writer)
+aexcompat_add_native_selftest(worker_pf_ansi_diagnostics_selftest
+  ../tests/native/worker_pf_ansi_diagnostics_selftest.cpp)
 
-add_executable(worker_cluster_effect_state_selftest
-    ../tests/native/worker_cluster_effect_state_selftest.cpp
-    $<TARGET_OBJECTS:aex_worker_runtime_core>)
-target_compile_features(worker_cluster_effect_state_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_cluster_effect_state_selftest PRIVATE
-    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_cluster_effect_state_selftest PRIVATE src)
-target_link_libraries(worker_cluster_effect_state_selftest PRIVATE
-    bcrypt aexcompat_trace_writer)
+aexcompat_add_native_selftest(worker_classic_suite_report_selftest
+  ../tests/native/worker_classic_suite_report_selftest.cpp)
 
-add_executable(worker_suite_registry_selftest
-  ../tests/native/worker_suite_registry_selftest.cpp
-  src/suite_lease_tracker.cpp
-  src/worker_aegp_compute_cache.cpp
-  src/worker_minidump_runtime.cpp
-  src/worker_selector_dispatch.cpp
-  src/worker_suite_call_slot_probe.cpp
-  src/worker_suite_registry.cpp
-)
-target_compile_features(worker_suite_registry_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_suite_registry_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_suite_registry_selftest PRIVATE src)
-target_link_libraries(worker_suite_registry_selftest PRIVATE
-  bcrypt aexcompat_trace_writer)
+aexcompat_add_native_selftest(worker_cluster_effect_state_selftest
+  ../tests/native/worker_cluster_effect_state_selftest.cpp)
 
-add_executable(worker_aegp_compute_cache_selftest
+aexcompat_add_native_selftest(worker_suite_registry_selftest
+  ../tests/native/worker_suite_registry_selftest.cpp)
+
+aexcompat_add_native_selftest(worker_aegp_compute_cache_selftest
   ../tests/native/worker_aegp_compute_cache_selftest.cpp
-  src/suite_lease_tracker.cpp
-  src/worker_aegp_compute_cache.cpp
-  src/worker_minidump_runtime.cpp
-  src/worker_selector_dispatch.cpp
-  src/worker_suite_call_slot_probe.cpp
-  src/worker_suite_registry.cpp
-)
-target_compile_features(worker_aegp_compute_cache_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_aegp_compute_cache_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(worker_aegp_compute_cache_selftest PRIVATE /UNDEBUG)
-target_include_directories(worker_aegp_compute_cache_selftest PRIVATE src)
-target_link_libraries(worker_aegp_compute_cache_selftest PRIVATE
-    bcrypt aexcompat_trace_writer)
+  UNDEBUG)
 
 add_library(worker_session_detach_fixture SHARED
   ../tests/native/worker_session_detach_fixture.cpp)
@@ -514,305 +506,97 @@ target_compile_features(worker_session_detach_fixture PRIVATE cxx_std_17)
 target_compile_definitions(worker_session_detach_fixture PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 
-add_executable(worker_session_contained_exit_selftest
+aexcompat_add_native_selftest(worker_session_contained_exit_selftest
   ../tests/native/worker_session_contained_exit_selftest.cpp
-  $<TARGET_OBJECTS:aex_worker_runtime_core>)
-target_compile_features(worker_session_contained_exit_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_session_contained_exit_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(worker_session_contained_exit_selftest PRIVATE /UNDEBUG)
-target_include_directories(worker_session_contained_exit_selftest PRIVATE src)
-target_link_libraries(worker_session_contained_exit_selftest PRIVATE
-  bcrypt aexcompat_trace_writer)
+  UNDEBUG)
 
-add_executable(worker_aegp_scene_model_selftest
+aexcompat_add_native_selftest(worker_aegp_scene_model_selftest
   ../tests/native/worker_aegp_scene_model_selftest.cpp
-  src/worker_aegp_scene_runtime.cpp
-  src/worker_aegp_scene_model.cpp
-  src/worker_aegp_scene_transaction.cpp
-)
-target_compile_features(worker_aegp_scene_model_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_aegp_scene_model_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(worker_aegp_scene_model_selftest PRIVATE /UNDEBUG)
-target_include_directories(worker_aegp_scene_model_selftest PRIVATE src)
+  UNDEBUG)
 
-add_executable(worker_aegp_entry_guard_selftest
+aexcompat_add_native_selftest(worker_aegp_entry_guard_selftest
   ../tests/native/worker_aegp_entry_guard_selftest.cpp
-  src/worker_aegp_entry_guard.cpp
-)
-target_compile_features(worker_aegp_entry_guard_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_aegp_entry_guard_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(worker_aegp_entry_guard_selftest PRIVATE /UNDEBUG)
-target_include_directories(worker_aegp_entry_guard_selftest PRIVATE src)
+  UNDEBUG)
 
-add_executable(aex_string_table_selftest
-  ../tests/native/aex_string_table_selftest.cpp
-  src/aex_string_table_impl.cpp
-)
-target_compile_features(aex_string_table_selftest PRIVATE cxx_std_17)
-target_include_directories(aex_string_table_selftest PRIVATE src)
-target_compile_definitions(aex_string_table_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+aexcompat_add_native_selftest(aex_string_table_selftest
+  ../tests/native/aex_string_table_selftest.cpp)
 
-add_executable(worker_active_plugin_context_selftest
-  ../tests/native/worker_active_plugin_context_selftest.cpp
-  src/worker_active_plugin_context.cpp
-)
-target_compile_features(worker_active_plugin_context_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_active_plugin_context_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_active_plugin_context_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_active_plugin_context_selftest
+  ../tests/native/worker_active_plugin_context_selftest.cpp)
 
-add_executable(extended_inter_memory_selftest
+aexcompat_add_native_selftest(extended_inter_memory_selftest
   ../tests/native/extended_inter_memory_selftest.cpp
-  src/extended_inter_memory.cpp
-)
-target_compile_features(extended_inter_memory_selftest PRIVATE cxx_std_17)
-target_include_directories(extended_inter_memory_selftest PRIVATE src)
+  NO_WIN32_DEFS)
 
-add_executable(worker_param_checkout_time_selftest
-  ../tests/native/worker_param_checkout_time_selftest.cpp
-  src/worker_param_checkout_runtime.cpp
-  src/worker_classic_runtime.cpp
-  src/worker_parameter_runtime.cpp
-)
-target_compile_features(worker_param_checkout_time_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_param_checkout_time_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_param_checkout_time_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_param_checkout_time_selftest
+  ../tests/native/worker_param_checkout_time_selftest.cpp)
 
-add_executable(worker_pf_sampling_wiring_selftest
-  ../tests/native/worker_pf_sampling_wiring_selftest.cpp
-  src/worker_pf_sampling_runtime.cpp
-  # worker_pf_sampling_runtime calls pf_world_transform::copy_world8, defined in
-  # worker_pf_world_transform_runtime, which in turn needs world_safety's
-  # DispatchWorldFormatScope. Without both TUs the target fails to link (#892).
-  src/worker_pf_world_transform_runtime.cpp
-  src/worker_world_safety.cpp
-  # world_safety's register_world attaches the PF_World facade (#1276).
-  src/worker_pf_world_facade.cpp
-  src/worker_effect_bootstrap.cpp
-)
-target_compile_features(worker_pf_sampling_wiring_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_pf_sampling_wiring_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_pf_sampling_wiring_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_pf_sampling_wiring_selftest
+  ../tests/native/worker_pf_sampling_wiring_selftest.cpp)
 
-add_executable(worker_cross_thread_dispatch_world_selftest
-  ../tests/native/worker_cross_thread_dispatch_world_selftest.cpp
-  src/worker_world_safety.cpp
-  # world_safety's register_world gives each handed-out world AE's PF_World
-  # shape behind reserved_long4 (#1276).
-  src/worker_pf_world_facade.cpp
-)
-target_compile_features(worker_cross_thread_dispatch_world_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_cross_thread_dispatch_world_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_cross_thread_dispatch_world_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_cross_thread_dispatch_world_selftest
+  ../tests/native/worker_cross_thread_dispatch_world_selftest.cpp)
 
-add_executable(worker_pf_bad_callback_param_selftest
-  ../tests/native/worker_pf_bad_callback_param_selftest.cpp
-  src/worker_pf_world_transform_runtime.cpp
-  src/worker_pf_world_transform_selftests.cpp
-  src/worker_world_safety.cpp
-  src/worker_pf_world_facade.cpp
-)
-target_compile_features(worker_pf_bad_callback_param_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_pf_bad_callback_param_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_pf_bad_callback_param_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_pf_bad_callback_param_selftest
+  ../tests/native/worker_pf_bad_callback_param_selftest.cpp)
 
-add_executable(worker_aegp_pf_matte_selftest
-  ../tests/native/worker_aegp_pf_matte_selftest.cpp
-  src/worker_pf_world_transform_runtime.cpp
-  src/worker_world_registry.cpp
-  src/worker_world_safety.cpp
-  src/worker_pf_world_facade.cpp
-  ../instruments/common/trace_writer.cpp
-)
-target_compile_features(worker_aegp_pf_matte_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_aegp_pf_matte_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_aegp_pf_matte_selftest PRIVATE
-  src ../instruments/common)
+aexcompat_add_native_selftest(worker_aegp_pf_matte_selftest
+  ../tests/native/worker_aegp_pf_matte_selftest.cpp)
 
-add_executable(worker_legacy_new_world_flags_selftest
-  ../tests/native/worker_legacy_new_world_flags_selftest.cpp
-  src/worker_world_registry.cpp
-  src/worker_world_safety.cpp
-  src/worker_pf_world_facade.cpp
-  ../instruments/common/trace_writer.cpp
-)
-target_compile_features(worker_legacy_new_world_flags_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_legacy_new_world_flags_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_legacy_new_world_flags_selftest PRIVATE
-  src ../instruments/common)
+aexcompat_add_native_selftest(worker_legacy_new_world_flags_selftest
+  ../tests/native/worker_legacy_new_world_flags_selftest.cpp)
 
-add_executable(worker_world_reclamation_selftest
-  ../tests/native/worker_world_reclamation_selftest.cpp
-  src/worker_world_registry.cpp
-  src/worker_world_safety.cpp
-  src/worker_pf_world_facade.cpp
-  ../instruments/common/trace_writer.cpp
-)
-target_compile_features(worker_world_reclamation_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_world_reclamation_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_world_reclamation_selftest PRIVATE
-  src ../instruments/common)
+aexcompat_add_native_selftest(worker_world_reclamation_selftest
+  ../tests/native/worker_world_reclamation_selftest.cpp)
 
-add_executable(worker_classic_execution_selftest
-  ../tests/native/worker_classic_execution_selftest.cpp
-  src/worker_classic_execution.cpp
-)
-target_compile_features(worker_classic_execution_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_classic_execution_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_classic_execution_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_classic_execution_selftest
+  ../tests/native/worker_classic_execution_selftest.cpp)
 
-add_executable(worker_output_coverage_selftest
+aexcompat_add_native_selftest(worker_output_coverage_selftest
   ../tests/native/worker_output_coverage_selftest.cpp
-)
-target_compile_features(worker_output_coverage_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_output_coverage_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_output_coverage_selftest PRIVATE src)
+  NO_CORE_LIB)
 
-add_executable(host_audio_runtime_selftest
-  ../tests/native/host_audio_runtime_selftest.cpp
-  src/host_audio_runtime.cpp
-  src/render_subsystem.cpp
-  src/render_pixel_transport.cpp
-  # render_subsystem's prepare_world_layout embeds the PF_World facade (#1276).
-  src/worker_pf_world_facade.cpp
-  src/worker_effect_bootstrap.cpp
-)
-target_compile_features(host_audio_runtime_selftest PRIVATE cxx_std_17)
-target_compile_definitions(host_audio_runtime_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(host_audio_runtime_selftest PRIVATE src)
+aexcompat_add_native_selftest(host_audio_runtime_selftest
+  ../tests/native/host_audio_runtime_selftest.cpp)
 
-add_executable(worker_effect_bootstrap_timing_selftest
-  ../tests/native/worker_effect_bootstrap_timing_selftest.cpp
-  src/worker_effect_bootstrap.cpp
-)
-target_compile_features(worker_effect_bootstrap_timing_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_effect_bootstrap_timing_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_effect_bootstrap_timing_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_effect_bootstrap_timing_selftest
+  ../tests/native/worker_effect_bootstrap_timing_selftest.cpp)
 
-add_executable(worker_render_lifecycle_selftest
-  ../tests/native/worker_render_lifecycle_selftest.cpp
-  src/render_lifecycle.cpp
-  src/render_subsystem.cpp
-  src/render_pixel_transport.cpp
-  src/worker_pf_world_facade.cpp
-)
-target_compile_features(worker_render_lifecycle_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_render_lifecycle_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_render_lifecycle_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_render_lifecycle_selftest
+  ../tests/native/worker_render_lifecycle_selftest.cpp)
 
-add_executable(worker_classic_runtime_selftest
-  ../tests/native/worker_classic_runtime_selftest.cpp
-  $<TARGET_OBJECTS:aex_worker_runtime_core>
-)
-target_compile_features(worker_classic_runtime_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_classic_runtime_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_classic_runtime_selftest PRIVATE src)
-target_link_libraries(worker_classic_runtime_selftest PRIVATE
-  bcrypt aexcompat_trace_writer)
+aexcompat_add_native_selftest(worker_classic_runtime_selftest
+  ../tests/native/worker_classic_runtime_selftest.cpp)
 
-add_executable(worker_handle_runtime_selftest
-  ../tests/native/worker_handle_runtime_selftest.cpp
-  src/worker_handle_runtime.cpp
-)
-target_compile_features(worker_handle_runtime_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_handle_runtime_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_handle_runtime_selftest PRIVATE src)
-target_link_libraries(worker_handle_runtime_selftest PRIVATE
-  aexcompat_trace_writer)
+aexcompat_add_native_selftest(worker_handle_runtime_selftest
+  ../tests/native/worker_handle_runtime_selftest.cpp)
 
-add_executable(worker_openmp_policy_selftest
-  ../tests/native/worker_openmp_policy_selftest.cpp
-  src/worker_openmp_policy.cpp
-)
-target_compile_features(worker_openmp_policy_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_openmp_policy_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_openmp_policy_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_openmp_policy_selftest
+  ../tests/native/worker_openmp_policy_selftest.cpp)
 
-add_executable(worker_legacy_support_init_selftest
+aexcompat_add_native_selftest(worker_legacy_support_init_selftest
   ../tests/native/worker_legacy_support_init_selftest.cpp
-)
-target_compile_features(worker_legacy_support_init_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_legacy_support_init_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_legacy_support_init_selftest PRIVATE src)
+  NO_CORE_LIB)
 
-add_executable(worker_dvacore_main_thread_selftest
+aexcompat_add_native_selftest(worker_dvacore_main_thread_selftest
   ../tests/native/worker_dvacore_main_thread_selftest.cpp
-)
-target_compile_features(worker_dvacore_main_thread_selftest PRIVATE cxx_std_17)
-target_include_directories(worker_dvacore_main_thread_selftest PRIVATE src)
+  NO_CORE_LIB NO_WIN32_DEFS)
 
-add_executable(worker_bee_bib_installer_selftest
+aexcompat_add_native_selftest(worker_bee_bib_installer_selftest
   ../tests/native/worker_bee_bib_installer_selftest.cpp
-)
-target_compile_features(worker_bee_bib_installer_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_bee_bib_installer_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_bee_bib_installer_selftest PRIVATE src)
+  NO_CORE_LIB)
 
-add_executable(worker_sweetpea_bootstrap_selftest
+aexcompat_add_native_selftest(worker_sweetpea_bootstrap_selftest
   ../tests/native/worker_sweetpea_bootstrap_selftest.cpp
-)
-target_compile_features(worker_sweetpea_bootstrap_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_sweetpea_bootstrap_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_sweetpea_bootstrap_selftest PRIVATE src)
+  NO_CORE_LIB)
 
-add_executable(worker_aegp_init_runtime_selftest
-  ../tests/native/worker_aegp_init_runtime_selftest.cpp
-  src/worker_aegp_init_runtime.cpp
-)
-target_compile_features(worker_aegp_init_runtime_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_aegp_init_runtime_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_aegp_init_runtime_selftest PRIVATE src)
+aexcompat_add_native_selftest(worker_aegp_init_runtime_selftest
+  ../tests/native/worker_aegp_init_runtime_selftest.cpp)
 
-add_executable(worker_aegp_register_suite_selftest
+aexcompat_add_native_selftest(worker_aegp_register_suite_selftest
   ../tests/native/worker_aegp_register_suite_selftest.cpp
-  src/worker_aegp_command_suites.cpp
-  src/worker_aegp_init_runtime.cpp
-)
-target_compile_features(worker_aegp_register_suite_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_aegp_register_suite_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(worker_aegp_register_suite_selftest PRIVATE /UNDEBUG)
-target_include_directories(worker_aegp_register_suite_selftest PRIVATE src)
+  UNDEBUG)
 
-add_executable(worker_dynamic_suite_registry_selftest
-  ../tests/native/worker_dynamic_suite_registry_selftest.cpp
-  src/worker_aegp_entry_guard.cpp
-  src/worker_aegp_init_runtime.cpp
-  src/worker_companion_runtime.cpp
-  src/worker_dynamic_suite_registry.cpp
-  src/worker_host_suite_catalog.cpp
-  src/worker_host_suite_router.cpp
-  src/worker_pf_ansi_runtime.cpp
-  src/suite_lease_tracker.cpp
-  src/worker_aegp_compute_cache.cpp
-  src/worker_minidump_runtime.cpp
-  src/worker_selector_dispatch.cpp
-  src/worker_suite_call_slot_probe.cpp
-  src/worker_suite_registry.cpp
-)
 add_library(worker_dynamic_suite_companion_fixture SHARED
   ../tests/native/worker_dynamic_suite_companion_fixture.cpp)
 add_library(worker_dynamic_suite_consumer_fixture SHARED
@@ -827,36 +611,18 @@ target_include_directories(worker_dynamic_suite_companion_fixture PRIVATE
   ../tests/native)
 target_include_directories(worker_dynamic_suite_consumer_fixture PRIVATE
   ../tests/native)
-add_dependencies(worker_dynamic_suite_registry_selftest
-  worker_dynamic_suite_companion_fixture
-  worker_dynamic_suite_consumer_fixture)
-target_compile_features(worker_dynamic_suite_registry_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_dynamic_suite_registry_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(worker_dynamic_suite_registry_selftest PRIVATE /UNDEBUG)
-target_include_directories(worker_dynamic_suite_registry_selftest PRIVATE
-  src ../tests/native)
-target_link_libraries(worker_dynamic_suite_registry_selftest PRIVATE
-  bcrypt aexcompat_trace_writer)
+aexcompat_add_native_selftest(worker_dynamic_suite_registry_selftest
+  ../tests/native/worker_dynamic_suite_registry_selftest.cpp
+  UNDEBUG
+  INCLUDE_DIRS ../tests/native
+  DEPENDS worker_dynamic_suite_companion_fixture worker_dynamic_suite_consumer_fixture)
 
-add_executable(worker_companion_manifest_selftest
+aexcompat_add_native_selftest(worker_companion_manifest_selftest
   ../tests/native/worker_companion_manifest_selftest.cpp
-  src/worker_companion_manifest.cpp
-  src/strict_json.cpp)
-target_compile_features(worker_companion_manifest_selftest PRIVATE cxx_std_17)
-target_compile_definitions(worker_companion_manifest_selftest PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(worker_companion_manifest_selftest PRIVATE /UNDEBUG)
-target_include_directories(worker_companion_manifest_selftest PRIVATE src)
+  UNDEBUG)
 
-add_executable(worker_cluster_manifest_path_probe
-  ../tests/native/worker_cluster_manifest_path_probe.cpp
-  src/worker_cluster_manifest.cpp
-  src/strict_json.cpp)
-target_compile_features(worker_cluster_manifest_path_probe PRIVATE cxx_std_17)
-target_compile_definitions(worker_cluster_manifest_path_probe PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(worker_cluster_manifest_path_probe PRIVATE src)
+aexcompat_add_native_selftest(worker_cluster_manifest_path_probe
+  ../tests/native/worker_cluster_manifest_path_probe.cpp)
 
 foreach(count 1025 1623 4096 4097)
   add_library(worker_many_parameters_${count} MODULE
