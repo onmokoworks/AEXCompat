@@ -750,16 +750,6 @@ jobs:
           path: target
           merge-multiple: true
 
-      # 一部の built_artifact テストは worker を multi-config 時代の固定パスから
-      # 探す。frozen hash を照合しないので同一バイナリの複製で満たせる。
-      - name: Mirror workers into expected build layouts
-        shell: cmd
-        run: |
-          for %%d in ("target\minihost-build-v18" "target\minihost-build-v18\Release" "target\minihost-build\Release" "target\minihost-timed-layers\Release") do (
-            mkdir %%d 2>nul
-            copy /y target\minihost-build\aex_*.exe %%d\ >nul || exit /b 1
-          )
-
       # assert_artifact_fresh (tests/_render_session.py) は probe AEX が harness
       # や worker より新しいことを要求する。ローカル開発で「harness を作り直した
       # のに probe が古いまま」を弾くための規則で、判定は mtime。

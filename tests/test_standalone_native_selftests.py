@@ -111,6 +111,10 @@ def test_aegp_pf_matte_rejects_missing_owned_authority():
             id="worker-aegp-init-runtime",
         ),
         pytest.param(
+            "worker_cluster_effect_state_selftest.exe",
+            id="worker-cluster-effect-state",
+        ),
+        pytest.param(
             "worker_handle_runtime_selftest.exe",
             id="worker-handle-runtime",
         ),

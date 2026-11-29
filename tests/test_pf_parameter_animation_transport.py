@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from _native_selftest import WORKER, locate
+
 ROOT = Path(__file__).resolve().parents[1]
 TRANSPORT = ROOT / "target/image-transport"
 # The broker runs the worker with <repository>/target as its CWD, and the
@@ -16,9 +18,7 @@ def _workers():
     # One binary now serves every route (issue #1495); this used to return the
     # two separate classic/smart executables, and still runs each command
     # once per route, just against the same file with a different --kind.
-    builds = [ROOT / "target/minihost-build-v18", ROOT / "target/minihost-build"]
-    build = next((candidate for candidate in builds if candidate.is_dir()), builds[0])
-    worker = build / "aex_worker.exe"
+    worker = locate(WORKER)
     return [(worker, "classic"), (worker, "smart")]
 
 def _run_sidecar(worker: Path, kind: str, document, name="parameter-animation-test.json"):

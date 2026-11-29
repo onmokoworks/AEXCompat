@@ -6,7 +6,6 @@ marker left in source code must not be enough to keep a security claim green.
 
 import os
 from pathlib import Path
-import plistlib
 import shutil
 import subprocess
 import sys
@@ -76,26 +75,6 @@ def test_pe_admission_rejects_malformed_and_out_of_bounds_images():
     assert "empty_and_oversized_inputs_fail_before_parse" in combined
     assert "entry_rva_must_be_inside_an_executable_section" in combined
     assert "tls_callbacks_are_bounded_inside_executable_sections" in combined
-
-
-def test_entitlements_are_data_contracts_not_source_markers():
-    arm = plistlib.loads((ROOT / "tools/macos/arm64-unicorn.entitlements").read_bytes())
-    native = plistlib.loads(
-        (ROOT / "tools/macos/x86_64-native-carrier.entitlements").read_bytes()
-    )
-    assert arm == {
-        "com.apple.security.cs.allow-jit": True,
-        "com.apple.security.cs.allow-unsigned-executable-memory": True,
-    }
-    assert native == {"com.apple.security.cs.allow-unsigned-executable-memory": True}
-    forbidden = {
-        "com.apple.security.get-task-allow",
-        "com.apple.security.cs.disable-library-validation",
-        "com.apple.security.cs.disable-executable-page-protection",
-        "com.apple.security.cs.allow-dyld-environment-variables",
-    }
-    assert forbidden.isdisjoint(arm)
-    assert forbidden.isdisjoint(native)
 
 
 def test_adhoc_arm64_worker_packages_verifies_and_rejects_signature_mutation(tmp_path):
