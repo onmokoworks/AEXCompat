@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 #
 # CI selects debug instead: `cargo build --workspace` already produces both
 # binaries there for the workspace tests, so building them again under a
-# second profile costs a full compile of aexcompat-broker, host-core and the
-# harness for artifacts that only differ in optimization (#945).
+# second profile costs a full compile of aexcompat-broker and the harness
+# for artifacts that only differ in optimization (#945).
 CARGO_PROFILE = os.environ.get("AEXCOMPAT_CARGO_PROFILE", "release")
 CARGO_BIN_DIR = ROOT / "broker" / "target" / CARGO_PROFILE
 HARNESS = CARGO_BIN_DIR / "aexcompat-harness.exe"
