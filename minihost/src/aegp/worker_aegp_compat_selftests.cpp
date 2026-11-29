@@ -679,7 +679,7 @@ bool verify_matrix_case(bool smart_case) {
   int16_t width = -1, height = -1;
   const int16_t expected_width = smart_case ? 1920 : 640;
   const int16_t expected_height = smart_case ? 1080 : 480;
-  const auto near = [](double actual, double expected) {
+  const auto approx_eq = [](double actual, double expected) {
     return std::abs(actual - expected) < 1.0e-9;
   };
   bool ok = g_hooks.get_camera_matrix(g_hooks.effect, &time, &matrix, &distance,
@@ -732,8 +732,8 @@ bool verify_matrix_case(bool smart_case) {
   width = -1;
   height = -1;
   ok = ok && g_hooks.get_camera_matrix(g_hooks.effect, &time, &matrix, &distance,
-      &width, &height) == 0 && near(matrix.mat[3][0], 100.0) &&
-      near(matrix.mat[3][1], 200.0) && near(matrix.mat[3][2], 0.0) &&
+      &width, &height) == 0 && approx_eq(matrix.mat[3][0], 100.0) &&
+      approx_eq(matrix.mat[3][1], 200.0) && approx_eq(matrix.mat[3][2], 0.0) &&
       distance == expected_width && width == expected_width && height == expected_height;
 
   // Consume public matrices as mathematical row vectors, as the external
@@ -762,11 +762,11 @@ bool verify_matrix_case(bool smart_case) {
   bool sdk_point_ok = layer_world_ok;
   for (std::size_t component = 0; component < 4; ++component) {
     sdk_point_ok = sdk_point_ok && std::isfinite(camera_point[component]) &&
-        near(camera_point[component], expected_world[component]) &&
+        approx_eq(camera_point[component], expected_world[component]) &&
         std::isfinite(round_trip_point[component]) &&
-        near(round_trip_point[component], local_point[component]) &&
+        approx_eq(round_trip_point[component], local_point[component]) &&
         std::isfinite(layer_point[component]) &&
-        near(layer_point[component], expected_world[component]);
+        approx_eq(layer_point[component], expected_world[component]);
   }
   if (!sdk_point_ok)
     std::fprintf(stderr, "AEGP SDK row-vector point contract failed: "
@@ -781,8 +781,8 @@ bool verify_matrix_case(bool smart_case) {
   width = -1;
   height = -1;
   ok = ok && g_hooks.get_camera_matrix(g_hooks.effect, &time, &matrix, &distance,
-      &width, &height) == 0 && near(matrix.mat[3][0], 100.0) &&
-      near(matrix.mat[3][1], 200.0) && distance == 1400.0 &&
+      &width, &height) == 0 && approx_eq(matrix.mat[3][0], 100.0) &&
+      approx_eq(matrix.mat[3][1], 200.0) && distance == 1400.0 &&
       width == expected_width && height == expected_height;
 
   auto& zoom_keyframes = scene_runtime_state().layer_camera_zoom_keyframes[2];
@@ -799,8 +799,8 @@ bool verify_matrix_case(bool smart_case) {
   width = -1;
   height = -1;
   ok = ok && g_hooks.get_camera_matrix(g_hooks.effect, &zoom_midpoint, &matrix,
-      &distance, &width, &height) == 0 && near(matrix.mat[3][0], 100.0) &&
-      near(matrix.mat[3][1], 200.0) && distance == 1500.0 &&
+      &distance, &width, &height) == 0 && approx_eq(matrix.mat[3][0], 100.0) &&
+      approx_eq(matrix.mat[3][1], 200.0) && distance == 1500.0 &&
       width == expected_width && height == expected_height;
   const suite_abi::AegpTime zoom_after{90, 30};
   matrix = {};
@@ -1747,7 +1747,7 @@ bool verify_aegp_resizer_3d_chain() {
   g_aegp_layer_transforms[2].rotation_degrees = {{0.0, 0.0, 90.0}};
   g_aegp_layer_transforms[2].is_3d = true;
   ok = ok && aegp_get_layer_to_world_xform(&g_aegp_layers[2], &time, &matrix) == 0;
-  const auto near = [](double actual, double expected) {
+  const auto approx_eq = [](double actual, double expected) {
     return std::abs(actual - expected) < 1.0e-9;
   };
   const double expected[4][4] = {
@@ -1757,7 +1757,7 @@ bool verify_aegp_resizer_3d_chain() {
       {11.0, 18.0, 27.0, 1.0}};
   for (std::size_t row = 0; row < 4; ++row)
     for (std::size_t column = 0; column < 4; ++column)
-      ok = ok && near(matrix.mat[row][column], expected[row][column]);
+      ok = ok && approx_eq(matrix.mat[row][column], expected[row][column]);
   AegpMatrix4 matrix_sentinel{};
   std::memset(&matrix_sentinel, 0x5a, sizeof(matrix_sentinel));
   g_aegp_layer_transforms[2].scale[0] = 0.0;
@@ -1789,8 +1789,8 @@ bool verify_aegp_resizer_3d_chain() {
       parent != reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234));
   const void* expected_parent = parent;
   ok = ok && aegp_get_layer_to_world_xform(&g_aegp_layers[2], &time, &matrix) == 0 &&
-      near(matrix.mat[3][0], 110.0) && near(matrix.mat[3][1], 220.0) &&
-      near(matrix.mat[3][2], 30.0);
+      approx_eq(matrix.mat[3][0], 110.0) && approx_eq(matrix.mat[3][1], 220.0) &&
+      approx_eq(matrix.mat[3][2], 30.0);
   g_aegp_layer_parent_indices[1] = 2;
   matrix = matrix_sentinel;
   parent = reinterpret_cast<void*>(static_cast<uintptr_t>(0x5678));
@@ -1825,8 +1825,8 @@ bool verify_aegp_resizer_3d_chain() {
   const AegpTime midpoint{30, 30};
   matrix = {};
   ok = ok && aegp_get_layer_to_world_xform(&g_aegp_layers[2], &midpoint, &matrix) == 0 &&
-      near(matrix.mat[3][0], 40.0) && near(matrix.mat[3][1], 50.0) &&
-      near(matrix.mat[3][2], 15.0);
+      approx_eq(matrix.mat[3][0], 40.0) && approx_eq(matrix.mat[3][1], 50.0) &&
+      approx_eq(matrix.mat[3][2], 15.0);
   keyframes[0].time = {1,1};
   keyframes[1].time = {2,1};
   keyframes[0].transform.anchor = {{0,0,0}};
@@ -1854,7 +1854,7 @@ bool verify_aegp_resizer_3d_chain() {
       {-2,0,0,0}, {0,-3,0,0}, {0,0,4,0}, {-31.5,31,37,1}};
   for (std::size_t row = 0; row < 4; ++row)
     for (std::size_t column = 0; column < 4; ++column)
-      ok = ok && near(matrix.mat[row][column], animated_expected[row][column]);
+      ok = ok && approx_eq(matrix.mat[row][column], animated_expected[row][column]);
   g_aegp_layer_parent_indices = saved_parent_indices;
   keyframes[1].time = {0, 30};
   matrix = matrix_sentinel;
@@ -1870,7 +1870,7 @@ bool verify_aegp_resizer_3d_chain() {
   zoom = {-1.0};
   type = -1;
   ok = ok && aegp_get_layer_stream_value_v2(&g_aegp_layers[2], 11, 1,
-      &time, 0, &zoom, &type) == 0 && near(zoom.one_d, 1400.0) && type == 5;
+      &time, 0, &zoom, &type) == 0 && approx_eq(zoom.one_d, 1400.0) && type == 5;
   auto& zoom_keyframes = scene_runtime_state().layer_camera_zoom_keyframes[2];
   zoom_keyframes = {};
   zoom_keyframes[0].valid = true;
@@ -1883,12 +1883,12 @@ bool verify_aegp_resizer_3d_chain() {
   zoom = {-1.0};
   type = -1;
   ok = ok && aegp_get_layer_stream_value_v2(&g_aegp_layers[2], 11, 1,
-      &zoom_midpoint, 0, &zoom, &type) == 0 && near(zoom.one_d, 1500.0) && type == 5;
+      &zoom_midpoint, 0, &zoom, &type) == 0 && approx_eq(zoom.one_d, 1500.0) && type == 5;
   zoom_keyframes[1].time = {0, 30};
   zoom = {123.0};
   type = 77;
   ok = ok && aegp_get_layer_stream_value_v2(&g_aegp_layers[2], 11, 1,
-      &zoom_midpoint, 0, &zoom, &type) != 0 && near(zoom.one_d, 123.0) && type == 77;
+      &zoom_midpoint, 0, &zoom, &type) != 0 && approx_eq(zoom.one_d, 123.0) && type == 77;
   scene_runtime_state().layer_camera_zoom = saved_camera_zoom;
   scene_runtime_state().layer_camera_zoom_keyframes = saved_camera_zoom_keyframes;
   void* item = nullptr;
