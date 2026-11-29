@@ -139,6 +139,7 @@
 #include "worker_world_safety.hpp"
 #include "worker_pf_suites_internal.hpp"
 #include "worker_pf_world_transform_runtime.hpp"
+#include "worker_pf_world_transform_selftests.hpp"
 #include "worker_pf_adv_time_suite.hpp"
 #include "worker_pf_ansi_runtime.hpp"
 #include "worker_pf_ae_channel_runtime.hpp"

@@ -7,6 +7,7 @@
 
 #include "worker_world_safety.hpp"
 #include "worker_pf_world_transform_runtime.hpp"
+#include "worker_pf_world_transform_selftests.hpp"
 
 constexpr int32_t kPfInvalidIndex = 513;
 constexpr int32_t kPfUnrecognizedParamType = 514;

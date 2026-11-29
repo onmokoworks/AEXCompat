@@ -66,23 +66,20 @@ int32_t __cdecl transform_world(void*, int32_t, uint32_t, int32_t, const void*,
 int32_t __cdecl transfer_rect(void*, int32_t, uint32_t, int32_t, const LegacyRect*,
                               const void*, const void*, const void*, int32_t, int32_t, void*);
 
-bool verify_legacy_fill_matte_callbacks();
-bool verify_world_transform_blend();
-bool verify_world_transform_convolve();
-bool verify_bad_callback_param_contract();
 int32_t __cdecl private_copy_world_nearest(void*, void*, void*, const LegacyRect*, const LegacyRect*);
 int32_t __cdecl private_copy_world_premultiplied(void*, void*, void*, const LegacyRect*, const LegacyRect*);
-bool verify_copy_world_clipping();
-bool verify_copy_cpu_oracle();
-bool verify_copy_foreign_world_gate();
-bool verify_transform_world_foreign_operand(bool admitted);
-bool verify_world_transform_affine();
-bool verify_world_transform_transfer_mask();
 int32_t __cdecl composite_rect8(void*, LegacyRect*, int32_t, void*, int32_t,
                                 int32_t, int32_t, int32_t, void*);
-bool verify_world_transform_composite_rect();
 
 const void* provide_world_transform1(void*);
 const void* provide_fill_matte2(void*);
+
+namespace detail {
+bool resolve_dispatch_world_format(const void* world,
+                                   world_safety::DispatchWorldFormat& result);
+const char* pixel_format();
+bool set_pixel_format(const char* value);
+void set_fail_next_allocation_for_self_test(bool fail) noexcept;
+}  // namespace detail
 
 }  // namespace aexcompat::pf_world_transform
