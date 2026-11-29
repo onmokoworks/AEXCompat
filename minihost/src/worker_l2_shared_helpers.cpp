@@ -7,6 +7,7 @@
 #include "render_pixel_transport.hpp"
 #include "render_subsystem.h"
 #include "worker_aegp_compute_cache.hpp"
+#include "worker_json_writer.hpp"
 #include "worker_mask_runtime_internal.hpp"
 #include "worker_parameter_runtime.hpp"
 #include "worker_pf_helper_runtime.hpp"
@@ -212,12 +213,7 @@ int32_t invoke_sequence_selector(EffectEntry entry, int32_t selector, void* inpu
 }
 
 std::string escape(const std::string& input) {
-  std::string output;
-  for (unsigned char ch : input) {
-    if (ch == '"' || ch == '\\') output.push_back('\\');
-    if (ch >= 0x20 && ch < 0x7f) output.push_back(static_cast<char>(ch));
-  }
-  return output;
+  return aexcompat::worker_json::escape_json_string(input);
 }
 
 bool sha256(const std::filesystem::path& path, std::string& result) {

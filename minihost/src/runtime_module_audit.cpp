@@ -1,4 +1,5 @@
 #include "runtime_module_audit.hpp"
+#include "worker_json_writer.hpp"
 
 #include <windows.h>
 #include <psapi.h>
@@ -675,12 +676,7 @@ std::string module_audit_failure_json() {
   const bool plugin_root_available =
       canonical_path(g_module_audit.plugin_path.parent_path(), plugin_root);
   auto string_value = [](std::ostringstream& output, const std::string& value) {
-    output << '"';
-    for (char ch : value) {
-      if (ch == '"' || ch == '\\') output << '\\';
-      output << ch;
-    }
-    output << '"';
+    output << '"' << aexcompat::worker_json::escape_json_string(value) << '"';
   };
   const std::size_t rejection_count =
       (std::min)(snapshot.unknown_keys.size(), kMaxAuditFailureRejections);
