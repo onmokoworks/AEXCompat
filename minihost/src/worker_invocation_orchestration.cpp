@@ -51,6 +51,8 @@ int parse_l2_modes(int argc, wchar_t** argv, InvocationState& target,
   }
   target.user_changed_mode = (argc == 5 || argc == 6) &&
       std::wstring(argv[1]) == L"--user-changed";
+  target.update_params_ui_mode = (argc == 4 || argc == 5) &&
+      std::wstring(argv[1]) == L"--update-params-ui";
   target.aegp_update_menu_mode = argc == 4 &&
       std::wstring(argv[1]) == L"--aegp-update-menu";
   target.aegp_idle_mode = argc == 4 && std::wstring(argv[1]) == L"--aegp-idle";
@@ -136,7 +138,8 @@ int parse_l2_modes(int argc, wchar_t** argv, InvocationState& target,
       target.auto_dialog_mode || target.adjust_cursor_mode || target.draw_event_mode ||
       target.click_event_mode || target.drag_event_mode || target.ui_lifecycle_mode ||
       target.ui_idle_mode || target.ui_keydown_mode || target.ui_mouse_exited_mode;
-  if (!target.user_changed_mode && !target.aegp_init_mode && !target.skip_about_mode &&
+  if (!target.user_changed_mode && !target.update_params_ui_mode &&
+      !target.aegp_init_mode && !target.skip_about_mode &&
       (argc != 4 || std::wstring(argv[1]) != L"--l2")) return 2;
   if (target.params_only_mode && argc == 6 && !target.runtime_module_authorization_mode) return 2;
   if (target.user_changed_mode) {
@@ -147,6 +150,11 @@ int parse_l2_modes(int argc, wchar_t** argv, InvocationState& target,
     if (argc == 6 && (!hooks.parse_parameter_payload ||
                       !hooks.parse_parameter_payload(argv[5], target.user_changed_parameters))) return 3;
     target.user_changed_param_requested = true;
+  }
+  if (target.update_params_ui_mode) {
+    if (argc == 5 && (!hooks.parse_parameter_payload ||
+                      !hooks.parse_parameter_payload(argv[4], target.user_changed_parameters))) return 3;
+    target.update_params_ui_requested = true;
   }
   return 0;
 }

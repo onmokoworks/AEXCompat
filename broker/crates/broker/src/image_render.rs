@@ -59,7 +59,7 @@ pub use inspection_and_probes::{
     probe_experimental_custom_ui_drag, probe_experimental_custom_ui_draw,
     probe_experimental_custom_ui_idle, probe_experimental_custom_ui_keydown,
     probe_experimental_custom_ui_lifecycle, probe_experimental_custom_ui_mouse_exited,
-    trigger_experimental_button,
+    trigger_experimental_button, update_experimental_params_ui,
 };
 #[cfg(windows)]
 pub use inspection_and_probes::{

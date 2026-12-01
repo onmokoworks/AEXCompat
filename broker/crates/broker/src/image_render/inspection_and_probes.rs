@@ -185,9 +185,14 @@ pub(super) fn inspection_result_from_report(
         .and_then(Value::as_u64)
         .ok_or_else(|| invalid("inspection report has no valid out_flags2"))?;
     let audio_effect_only = advertised_out_flags & (1_u64 << 31) != 0;
+    let update_params_ui_advertised = report
+        .get("update_params_ui_advertised")
+        .and_then(Value::as_bool)
+        .unwrap_or((advertised_out_flags & (1_u64 << 26)) != 0);
     diagnostics["advertised_out_flags"] = json!(advertised_out_flags);
     diagnostics["advertised_out_flags2"] = json!(advertised_out_flags2);
     diagnostics["smart_render_advertised"] = json!(smart_render_advertised(advertised_out_flags2));
+    diagnostics["update_params_ui_advertised"] = json!(update_params_ui_advertised);
     diagnostics["audio_effect_only"] = json!(audio_effect_only);
     diagnostics["image_render_supported"] = json!(!audio_effect_only);
     diagnostics["runtime_module_policy_applied"] = json!(runtime_module_policy_applied);
@@ -819,6 +824,47 @@ pub fn trigger_experimental_button(
         || report.get("user_changed_param_error") != Some(&json!(0))
     {
         return Err(invalid("AEX rejected PF_Cmd_USER_CHANGED_PARAM"));
+    }
+    Ok(report)
+}
+
+/// GUI-only initial `PF_Cmd_UPDATE_PARAMS_UI` probe (#1861).
+///
+/// Runs the isolated discovery worker in `--update-params-ui` mode (skipping
+/// `PF_Cmd_USER_CHANGED_PARAM`) so Effect Controls reflects initial
+/// `PF_PUI_DISABLED` / `PF_PUI_INVISIBLE` flags before the user's first edit,
+/// while standard discovery continues not sending `UPDATE_PARAMS_UI` (#1156).
+pub fn update_experimental_params_ui(
+    repository: &Path,
+    plugin_path: &Path,
+    approved_sha256: &str,
+    parameters: &[InteractiveParameter],
+) -> io::Result<Value> {
+    let actual = observe_selected_plugin(plugin_path, approved_sha256)?;
+    let args_before_plugin = vec!["--update-params-ui".into()];
+    let mut args_after_plugin = vec![actual.to_ascii_lowercase()];
+    if !parameters.is_empty() {
+        args_after_plugin.push(encode_interactive_payload(parameters)?);
+    }
+    let isolated = dispatch_approved_image(
+        repository,
+        WorkerKind::Discovery,
+        plugin_path,
+        approved_sha256,
+        &args_before_plugin,
+        &args_after_plugin,
+        Some(Duration::from_millis(5_000)),
+    )?;
+    if isolated.classification.as_str() != "ok" {
+        return Err(invalid(format!(
+            "AEX UPDATE_PARAMS_UI worker failed safely: {}",
+            isolated.stderr.trim()
+        )));
+    }
+    let report: Value = serde_json::from_str(isolated.stdout.trim())
+        .map_err(|_| invalid("UPDATE_PARAMS_UI worker report is invalid"))?;
+    if report.get("update_params_ui_requested") != Some(&json!(true)) {
+        return Err(invalid("AEX worker did not honor --update-params-ui"));
     }
     Ok(report)
 }

@@ -529,6 +529,17 @@ pub(crate) fn trigger_experimental_button(
     )
 }
 
+pub(crate) fn update_experimental_params_ui(
+    _repository: &Path,
+    _plugin_path: &Path,
+    _approved_sha256: &str,
+    _parameters: &[InteractiveParameter],
+) -> io::Result<Value> {
+    Err(unsupported(
+        "initial post-inspection UPDATE_PARAMS_UI is not yet wired for the macOS x64 guest",
+    ))
+}
+
 /// The report the GUI's dynamic-UI parser reads. Like the former macOS GUI,
 /// a partial table or a changed slot order is a failure, not a partial update.
 fn user_changed_report(

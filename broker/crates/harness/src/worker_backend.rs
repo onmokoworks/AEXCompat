@@ -6,7 +6,7 @@ pub(crate) use aexcompat_broker::image_render::{
     inspect_experimental_via_discovery_in_place,
     render_experimental_image_with_approved_dependencies_and_search_dirs,
     render_experimental_image_with_auto_opencl_policy, render_native_image_with_dependencies,
-    trigger_experimental_button,
+    trigger_experimental_button, update_experimental_params_ui,
 };
 
 #[cfg(target_os = "macos")]
@@ -14,7 +14,7 @@ pub(crate) use crate::macos::backend::{
     close_resident_session, inspect_experimental_via_discovery_in_place,
     render_experimental_image_with_approved_dependencies_and_search_dirs,
     render_experimental_image_with_auto_opencl_policy, render_native_image_with_dependencies,
-    trigger_experimental_button,
+    trigger_experimental_button, update_experimental_params_ui,
 };
 
 /// The worker executable a native render needs on Windows.

@@ -182,7 +182,7 @@ std::optional<int> run_l2_parameter_lifecycle(EffectEntry entry,
   std::memcpy(lifecycle_definitions[0].data() + 56, lifecycle_world.data(), lifecycle_world.size());
   initialize_parameter_definitions(
       lifecycle_definitions, layer_width, layer_height);
-  if (g_user_changed_param_requested &&
+  if ((g_user_changed_param_requested || g_update_params_ui_requested) &&
       !apply_requested_assignments(
           lifecycle_definitions, g_user_changed_parameters,
           layer_width, layer_height)) {
@@ -237,17 +237,18 @@ std::optional<int> run_l2_parameter_lifecycle(EffectEntry entry,
       (!g_user_changed_param_requested || g_user_changed_param_error == 0);
   conditional_ui_ok = user_changed_ok && dispatch_conditional_ui_selectors(
       entry, input, output, lifecycle_params.data());
-  // The GUI's supervised-parameter route stands in for the Effect Controls
-  // panel, which re-reads the UI after USER_CHANGED_PARAM by sending
-  // UPDATE_PARAMS_UI to an effect that advertises SEND_UPDATE_PARAMS_UI. That
-  // is where effects such as the SDK Supervisor sample gray parameters out
-  // with PF_UpdateParamUI (issue #1858). Render and discovery never get here
-  // with a user change requested, so they still never issue it (#1156).
+  // The GUI's supervised-parameter (`--user-changed`) and initial UI
+  // (`--update-params-ui`) routes stand in for the Effect Controls panel,
+  // sending UPDATE_PARAMS_UI to an effect that advertises
+  // SEND_UPDATE_PARAMS_UI (issues #1858, #1861). Render and standard discovery
+  // never set either flag, so they still never issue it (#1156).
   // A failed UPDATE_PARAMS_UI stopped somewhere it did not say, so its
-  // partial writes are dropped and what USER_CHANGED_PARAM wrote is kept.
-  if (conditional_ui_ok && g_user_changed_param_requested &&
+  // partial writes are dropped and the pre-UPDATE_PARAMS_UI definitions
+  // (USER_CHANGED_PARAM result or PARAMS_SETUP table) are kept.
+  if (conditional_ui_ok &&
+      (g_user_changed_param_requested || g_update_params_ui_requested) &&
       g_update_params_ui_advertised) {
-    const auto after_user_change = lifecycle_definitions;
+    const auto before_update_params_ui = lifecycle_definitions;
     g_update_params_ui_active = true;
     g_active_ui_params = lifecycle_params.data();
     g_active_ui_param_count = lifecycle_params.size();
@@ -259,7 +260,7 @@ std::optional<int> run_l2_parameter_lifecycle(EffectEntry entry,
     g_update_params_ui_active = false;
     // Element-wise, so lifecycle_params keeps pointing at the same storage.
     if (g_update_params_ui_error != 0)
-      std::copy(after_user_change.begin(), after_user_change.end(),
+      std::copy(before_update_params_ui.begin(), before_update_params_ui.end(),
                 lifecycle_definitions.begin());
   }
   if (conditional_ui_ok && conditional_ui_definitions_usable()) {
@@ -363,10 +364,12 @@ bool verify_l2_point_default_units() {
   const auto saved_records = parameter_state.records;
   const auto saved_timelines = parameter_state.timelines;
   const bool saved_user_changed_requested = g_user_changed_param_requested;
+  const bool saved_update_params_ui_requested = g_update_params_ui_requested;
   const auto saved_user_changed_parameters = g_user_changed_parameters;
   parameter_state.records.clear();
   parameter_state.timelines.clear();
   g_user_changed_param_requested = false;
+  g_update_params_ui_requested = false;
   g_user_changed_parameters.clear();
 
   aexcompat::worker_runtime::parameters::ParamRecord point{};
@@ -415,6 +418,7 @@ bool verify_l2_point_default_units() {
   parameter_state.records = saved_records;
   parameter_state.timelines = saved_timelines;
   g_user_changed_param_requested = saved_user_changed_requested;
+  g_update_params_ui_requested = saved_update_params_ui_requested;
   g_user_changed_parameters = saved_user_changed_parameters;
   return passed;
 }
@@ -483,6 +487,7 @@ L2UpdateParamsUiOutcome run_l2_update_params_ui_probe(bool advertised,
   parameter_state.records.push_back(slider);
 
   g_user_changed_param_requested = true;
+  g_update_params_ui_requested = false;
   g_user_changed_param_slot = 1;
   g_user_changed_parameters.clear();
   g_update_params_ui_advertised = advertised;
@@ -518,6 +523,7 @@ bool verify_l2_update_params_ui_after_user_change() {
   const auto saved_records = parameter_state.records;
   const auto saved_timelines = parameter_state.timelines;
   const bool saved_user_changed_requested = g_user_changed_param_requested;
+  const bool saved_update_params_ui_requested = g_update_params_ui_requested;
   const auto saved_user_changed_slot = g_user_changed_param_slot;
   const auto saved_user_changed_parameters = g_user_changed_parameters;
   const bool saved_update_advertised = g_update_params_ui_advertised;
@@ -545,10 +551,200 @@ bool verify_l2_update_params_ui_after_user_change() {
   parameter_state.records = saved_records;
   parameter_state.timelines = saved_timelines;
   g_user_changed_param_requested = saved_user_changed_requested;
+  g_update_params_ui_requested = saved_update_params_ui_requested;
   g_user_changed_param_slot = saved_user_changed_slot;
   g_user_changed_parameters = saved_user_changed_parameters;
   g_update_params_ui_advertised = saved_update_advertised;
   g_query_dynamic_flags_advertised = saved_query_advertised;
+  return passed;
+}
+
+// Issue #1861: `--update-params-ui` runs UPDATE_PARAMS_UI without
+// USER_CHANGED_PARAM, applies UI flag updates on error==0, preserves
+// PARAMS_SETUP flags on error!=0, and standard discovery still never sends it.
+L2UpdateParamsUiOutcome run_l2_initial_update_params_ui_probe(
+    bool requested, bool advertised, bool fail_update) {
+  auto& parameter_state =
+      aexcompat::worker_runtime::parameters::state();
+  parameter_state.records.clear();
+  parameter_state.timelines.clear();
+  aexcompat::worker_runtime::parameters::ParamRecord checkbox{};
+  checkbox.index = 1;
+  checkbox.type = 4;
+  checkbox.flags = 1u << 6;  // PF_ParamFlag_SUPERVISE
+  write<int32_t>(checkbox.raw, kParamType, checkbox.type);
+  write<uint32_t>(checkbox.raw, kParamFlags, checkbox.flags);
+  parameter_state.records.push_back(checkbox);
+  aexcompat::worker_runtime::parameters::ParamRecord slider{};
+  slider.index = 2;
+  slider.type = 10;
+  slider.has_numeric = true;
+  slider.valid_max = slider.slider_max = 100.0;
+  write<int32_t>(slider.raw, kParamType, slider.type);
+  write<uint32_t>(slider.raw, kParamUiFlags, 1u << 9);  // PARAMS_SETUP initial hidden
+  parameter_state.records.push_back(slider);
+
+  g_user_changed_param_requested = false;
+  g_update_params_ui_requested = requested;
+  g_user_changed_param_slot = -1;
+  g_user_changed_parameters.clear();
+  g_update_params_ui_advertised = advertised;
+  g_query_dynamic_flags_advertised = false;
+  g_l2_update_params_ui_probe = {};
+  g_l2_update_params_ui_probe.fail_update = fail_update;
+
+  std::array<std::byte, kInSize> input{};
+  std::array<std::byte, kOutSize> output{};
+  std::array<int32_t, 5> lifecycle_errors{-1, -1, -1, -1, -1};
+  bool lifecycle_data_null = false;
+  bool user_changed_ok = false;
+  bool conditional_ui_ok = false;
+  const auto lifecycle_exit = run_l2_parameter_lifecycle(
+      &l2_update_params_ui_probe_entry, input, output, 0, 0,
+      lifecycle_errors, lifecycle_data_null, user_changed_ok,
+      conditional_ui_ok, 256, 144);
+  L2UpdateParamsUiOutcome outcome{};
+  outcome.lifecycle_ok = !lifecycle_exit && user_changed_ok && conditional_ui_ok;
+  outcome.probe = g_l2_update_params_ui_probe;
+  outcome.update_params_ui_error = g_update_params_ui_error;
+  const uint32_t slider_ui = g_params.size() == 2
+      ? read<uint32_t>(g_params[1].raw, kParamUiFlags) : 0;
+  outcome.slider_hidden = (slider_ui & (1u << 9)) != 0;
+  outcome.slider_disabled = (slider_ui & (1u << 5)) != 0;
+  return outcome;
+}
+
+bool verify_l2_initial_update_params_ui() {
+  // Verify `--update-params-ui` mode parsing (with and without payload).
+  wchar_t exe[] = L"aex_worker.exe";
+  wchar_t mode[] = L"--update-params-ui";
+  wchar_t plugin[] = L"plugin.aex";
+  wchar_t hash[] = L"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  wchar_t* argv_no_payload[4]{exe, mode, plugin, hash};
+  aexcompat::worker_runtime::invocation::InvocationState parsed{};
+  const int parse_rc = aexcompat::worker_runtime::invocation::parse_l2_modes(
+      4, argv_no_payload, parsed, {parse_parameter_payload, kMaxParams});
+
+  auto& parameter_state =
+      aexcompat::worker_runtime::parameters::state();
+  const auto saved_records = parameter_state.records;
+  const auto saved_timelines = parameter_state.timelines;
+  const bool saved_user_changed_requested = g_user_changed_param_requested;
+  const bool saved_update_params_ui_requested = g_update_params_ui_requested;
+  const auto saved_user_changed_slot = g_user_changed_param_slot;
+  const auto saved_user_changed_parameters = g_user_changed_parameters;
+  const bool saved_update_advertised = g_update_params_ui_advertised;
+  const bool saved_query_advertised = g_query_dynamic_flags_advertised;
+
+  const auto applied = run_l2_initial_update_params_ui_probe(true, true, false);
+  const auto silent = run_l2_initial_update_params_ui_probe(true, false, false);
+  const auto failing = run_l2_initial_update_params_ui_probe(true, true, true);
+  const auto discovery = run_l2_initial_update_params_ui_probe(false, true, false);
+  const bool passed =
+      parse_rc == 0 && parsed.update_params_ui_mode &&
+      parsed.update_params_ui_requested && !parsed.user_changed_param_requested &&
+      applied.lifecycle_ok && applied.probe.user_changed_calls == 0 &&
+      applied.probe.update_calls == 1 && applied.probe.update_param_ui_result == 0 &&
+      applied.update_params_ui_error == 0 && applied.slider_hidden &&
+      applied.slider_disabled &&
+      silent.lifecycle_ok && silent.probe.user_changed_calls == 0 &&
+      silent.probe.update_calls == 0 && silent.update_params_ui_error == -1 &&
+      silent.slider_hidden && !silent.slider_disabled &&
+      // Failed UPDATE_PARAMS_UI preserves PARAMS_SETUP flags and drops partial writes.
+      failing.lifecycle_ok && failing.probe.user_changed_calls == 0 &&
+      failing.probe.update_calls == 1 && failing.probe.update_param_ui_result == 0 &&
+      failing.update_params_ui_error == 4 && failing.slider_hidden &&
+      !failing.slider_disabled &&
+      // Standard discovery never sends UPDATE_PARAMS_UI (#1156).
+      discovery.lifecycle_ok && discovery.probe.user_changed_calls == 0 &&
+      discovery.probe.update_calls == 0 && discovery.update_params_ui_error == -1 &&
+      discovery.slider_hidden && !discovery.slider_disabled;
+
+  parameter_state.records = saved_records;
+  parameter_state.timelines = saved_timelines;
+  g_user_changed_param_requested = saved_user_changed_requested;
+  g_update_params_ui_requested = saved_update_params_ui_requested;
+  g_user_changed_param_slot = saved_user_changed_slot;
+  g_user_changed_parameters = saved_user_changed_parameters;
+  g_update_params_ui_advertised = saved_update_advertised;
+  g_query_dynamic_flags_advertised = saved_query_advertised;
+  return passed;
+}
+
+// Issue #1861 Part 3: AEGP_SetDynamicStreamFlag(HIDDEN) propagates to
+// parameter ui_flags (PF_PUI_INVISIBLE = 1u << 9) for both set and clear.
+bool verify_aegp_dynamic_stream_hidden_ui_flags() {
+  auto& parameter_state = aexcompat::worker_runtime::parameters::state();
+  const auto saved_records = parameter_state.records;
+  const auto saved_timelines = parameter_state.timelines;
+  void** const saved_active_params = g_active_ui_params;
+  const std::size_t saved_active_count = g_active_ui_param_count;
+
+  parameter_state.records.clear();
+  parameter_state.timelines.clear();
+  aexcompat::worker_runtime::parameters::ParamRecord checkbox{};
+  checkbox.index = 1;
+  checkbox.type = 4;
+  write<int32_t>(checkbox.raw, kParamType, checkbox.type);
+  parameter_state.records.push_back(checkbox);
+  aexcompat::worker_runtime::parameters::ParamRecord slider{};
+  slider.index = 2;
+  slider.type = 10;
+  slider.has_numeric = true;
+  slider.valid_max = slider.slider_max = 100.0;
+  write<int32_t>(slider.raw, kParamType, slider.type);
+  write<uint32_t>(slider.raw, kParamUiFlags, 1u << 5);  // PF_PUI_DISABLED
+  parameter_state.records.push_back(slider);
+
+  void* effect = nullptr;
+  void* stream = nullptr;
+  bool passed = false;
+  if (get_new_effect_for_effect(0, &g_effect, &effect) == 0 && effect &&
+      aegp_get_new_effect_stream_by_index_v2(0, effect, 2, &stream) == 0 && stream) {
+    constexpr uint32_t kHidden = 1u << 1;
+    constexpr uint32_t kDisabled = 1u << 5;
+    constexpr uint32_t kInvisible = 1u << 9;
+
+    // Active UI dispatch path (USER_CHANGED_PARAM / UPDATE_PARAMS_UI).
+    std::array<std::byte, kParamSize> input_def{};
+    auto def1 = parameter_state.records[0].raw;
+    auto def2 = parameter_state.records[1].raw;
+    void* active_ptrs[3]{input_def.data(), def1.data(), def2.data()};
+    g_active_ui_params = active_ptrs;
+    g_active_ui_param_count = 3;
+
+    const bool active_hide_ok =
+        aegp_set_dynamic_stream_flag_v2(stream, kHidden, 0, 1) == 0 &&
+        read<uint32_t>(def2, kParamUiFlags) == (kDisabled | kInvisible);
+    const bool active_show_ok =
+        aegp_set_dynamic_stream_flag_v2(stream, kHidden, 0, 0) == 0 &&
+        read<uint32_t>(def2, kParamUiFlags) == kDisabled;
+
+    // Fallback records path (outside active UI dispatch).
+    g_active_ui_params = nullptr;
+    g_active_ui_param_count = 0;
+
+    const bool record_hide_ok =
+        aegp_set_dynamic_stream_flag_v2(stream, kHidden, 0, 1) == 0 &&
+        read<uint32_t>(parameter_state.records[1].raw, kParamUiFlags) ==
+            (kDisabled | kInvisible);
+    const bool record_show_ok =
+        aegp_set_dynamic_stream_flag_v2(stream, kHidden, 0, 0) == 0 &&
+        read<uint32_t>(parameter_state.records[1].raw, kParamUiFlags) == kDisabled;
+
+    const bool disposed =
+        aegp_dispose_stream_v2(stream) == 0 && aegp_dispose_effect(effect) == 0;
+    passed = active_hide_ok && active_show_ok && record_hide_ok &&
+             record_show_ok && disposed;
+  } else {
+    if (stream) (void)aegp_dispose_stream_v2(stream);
+    if (effect) (void)aegp_dispose_effect(effect);
+  }
+
+  g_active_ui_params = saved_active_params;
+  g_active_ui_param_count = saved_active_count;
+  parameter_state.records = saved_records;
+  parameter_state.timelines = saved_timelines;
   return passed;
 }
 
@@ -1564,6 +1760,21 @@ int worker_main_impl(int argc, wchar_t **argv) {
     return passed ? 0 : 75;
   }
   if (argc == 2 &&
+      std::wstring(argv[1]) == L"--self-test-l2-initial-update-params-ui") {
+    const bool passed = verify_l2_initial_update_params_ui();
+    std::cout << "{\"l2_initial_update_params_ui\":\""
+              << (passed ? "passed" : "failed") << "\"}\n";
+    return passed ? 0 : 76;
+  }
+  if (argc == 2 &&
+      std::wstring(argv[1]) ==
+          L"--self-test-aegp-dynamic-stream-hidden-ui-flags") {
+    const bool passed = verify_aegp_dynamic_stream_hidden_ui_flags();
+    std::cout << "{\"aegp_dynamic_stream_hidden_ui_flags\":\""
+              << (passed ? "passed" : "failed") << "\"}\n";
+    return passed ? 0 : 77;
+  }
+  if (argc == 2 &&
       std::wstring(argv[1]) == L"--self-test-l2-point-default-units") {
     const bool passed = verify_l2_point_default_units();
     std::cout << "{\"l2_point_default_units\":\""
@@ -1679,6 +1890,7 @@ aexcompat::worker_runtime::invocation::InvocationState invocation;
     g_app_picker_color = invocation.picker_color;
     g_user_changed_param_slot = invocation.user_changed_param_slot;
     g_user_changed_param_requested = invocation.user_changed_param_requested;
+    g_update_params_ui_requested = invocation.update_params_ui_requested;
     g_user_changed_parameters = std::move(invocation.user_changed_parameters);
   }
   // The layer-scoped suites (mask, mask outline, stream, keyframe, dynamic

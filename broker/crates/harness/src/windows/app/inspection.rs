@@ -32,18 +32,41 @@ impl HarnessApp {
                 crate::worker_backend::inspect_experimental_via_discovery_in_place(
                     &repository,
                     aexcompat_broker::secure_image_dispatch::ApprovedImageArtifact {
-                        path: plugin_path,
+                        path: plugin_path.clone(),
                         expected_sha256,
                         expected_size: plugin_size,
                     },
                     dependency_search_dirs,
                 )
                 .map_err(|error| error.to_string())?;
-            let report = serde_json::json!({
+            let mut report = serde_json::json!({
                 "stage": "parameter_inspection",
                 "parameters": parameters,
                 "worker_diagnostics": diagnostics,
             });
+            if diagnostics.get("update_params_ui_advertised") == Some(&serde_json::json!(true))
+                && !parameters.is_empty()
+            {
+                // Pass no overrides for the initial post-inspection call so the
+                // worker uses the exact PARAMS_SETUP defaults (including binary
+                // arbitrary_data or out-of-range defaults that have not been
+                // normalized for interactive payload encoding).
+                match crate::worker_backend::update_experimental_params_ui(
+                    &repository,
+                    &plugin_path,
+                    &hash,
+                    &[],
+                ) {
+                    Ok(initial_update) => {
+                        report["initial_update_params_ui"] = initial_update;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {}
+                    Err(error) => {
+                        report["initial_update_params_ui_error"] =
+                            serde_json::json!(error.to_string());
+                    }
+                }
+            }
             Ok((
                 serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?,
                 None,

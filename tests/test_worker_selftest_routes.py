@@ -131,6 +131,22 @@ def test_l2_user_change_sends_update_params_ui_to_effects_that_ask_for_it() -> N
     }
 
 
+def test_l2_initial_update_params_ui_runs_without_user_changed_param() -> None:
+    completed = _run_route("discovery", "--self-test-l2-initial-update-params-ui")
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    assert json.loads(completed.stdout) == {"l2_initial_update_params_ui": "passed"}
+
+
+def test_aegp_dynamic_stream_hidden_propagates_to_param_ui_flags() -> None:
+    completed = _run_route(
+        "discovery", "--self-test-aegp-dynamic-stream-hidden-ui-flags"
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    assert json.loads(completed.stdout) == {
+        "aegp_dynamic_stream_hidden_ui_flags": "passed"
+    }
+
+
 def test_l2_point_defaults_use_the_lifecycle_layer_extent() -> None:
     completed = _run_route("discovery", "--self-test-l2-point-default-units")
     assert completed.returncode == 0, completed.stderr or completed.stdout

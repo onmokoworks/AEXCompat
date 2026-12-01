@@ -243,6 +243,105 @@ fn classic_user_changed_param_uses_the_real_selector_slot_and_returns_dynamic_fl
 }
 
 #[test]
+fn user_changed_parameter_temporarily_enables_ui_suites_and_restores_on_exit_and_error() {
+    let mut engine = test_engine(&[0xc3]);
+    let name_addr = engine.allocate(32, 8).unwrap();
+    engine.write(name_addr, b"PF Param Utils Suite\0").unwrap();
+    let suite_out_addr = engine.allocate(8, 8).unwrap();
+    let fail_flag_addr = engine.allocate(8, 8).unwrap();
+    let modified_def_addr = engine.allocate(abi::PF_PARAM_DEF_SIZE, 8).unwrap();
+    let mut modified_def = vec![0u8; abi::PF_PARAM_DEF_SIZE];
+    modified_def[abi::PARAM_PARAM_TYPE_OFFSET..abi::PARAM_PARAM_TYPE_OFFSET + 4]
+        .copy_from_slice(&1i32.to_le_bytes());
+    modified_def[abi::PARAM_UI_FLAGS_OFFSET..abi::PARAM_UI_FLAGS_OFFSET + 4]
+        .copy_from_slice(&(1u32 << 5).to_le_bytes());
+    engine.write(modified_def_addr, &modified_def).unwrap();
+
+    // Win64 EffectMain(cmd=rcx, in_data=rdx, out_data=r8, params=r9):
+    // 1. AcquireSuite("PF Param Utils Suite", 3, suite_out_addr)
+    // 2. If AcquireSuite fails, return its non-zero error directly
+    // 3. Call PF_UpdateParamUI(1, 1, modified_def_addr)
+    // 4. If *fail_flag_addr != 0, return 4; else return 0
+    let pica_offset = i32::try_from(abi::IN_PICA_BASICP_OFFSET).unwrap();
+    let mut code = Vec::new();
+    code.extend_from_slice(&[0x53, 0x48, 0x83, 0xec, 0x20]); // push rbx; sub rsp, 0x20
+    code.extend_from_slice(&[0x48, 0x8b, 0x82]); // mov rax, [rdx + disp32]
+    code.extend_from_slice(&pica_offset.to_le_bytes());
+    code.extend_from_slice(&[0x48, 0x8b, 0x00]); // mov rax, [rax] (AcquireSuite)
+    code.extend_from_slice(&[0x48, 0xb9]); // mov rcx, name_addr
+    code.extend_from_slice(&name_addr.to_le_bytes());
+    code.extend_from_slice(&[0xba, 0x03, 0x00, 0x00, 0x00]); // mov edx, 3
+    code.extend_from_slice(&[0x49, 0xb8]); // mov r8, suite_out_addr
+    code.extend_from_slice(&suite_out_addr.to_le_bytes());
+    code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    code.extend_from_slice(&[0x85, 0xc0]); // test eax, eax
+    let jnz_offset = code.len();
+    code.extend_from_slice(&[0x75, 0x00]); // jnz epilogue (patched below)
+    code.extend_from_slice(&[0x48, 0xb8]); // mov rax, suite_out_addr
+    code.extend_from_slice(&suite_out_addr.to_le_bytes());
+    code.extend_from_slice(&[0x48, 0x8b, 0x00]); // mov rax, [rax] (suite ptr)
+    code.extend_from_slice(&[0x48, 0x8b, 0x00]); // mov rax, [rax] (PF_UpdateParamUI)
+    code.extend_from_slice(&[0xb9, 0x01, 0x00, 0x00, 0x00]); // mov ecx, 1 (effect_ref)
+    code.extend_from_slice(&[0xba, 0x01, 0x00, 0x00, 0x00]); // mov edx, 1 (param_index)
+    code.extend_from_slice(&[0x49, 0xb8]); // mov r8, modified_def_addr
+    code.extend_from_slice(&modified_def_addr.to_le_bytes());
+    code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    code.extend_from_slice(&[0x48, 0xbb]); // mov rbx, fail_flag_addr
+    code.extend_from_slice(&fail_flag_addr.to_le_bytes());
+    code.extend_from_slice(&[0x80, 0x3b, 0x00]); // cmp byte ptr [rbx], 0
+    let je_offset = code.len();
+    code.extend_from_slice(&[0x74, 0x00]); // je epilogue (patched below)
+    code.extend_from_slice(&[0xb8, 0x04, 0x00, 0x00, 0x00]); // mov eax, 4
+    let epilogue = code.len();
+    code.extend_from_slice(&[0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3]); // add rsp, 0x20; pop rbx; ret
+    code[jnz_offset + 1] = u8::try_from(epilogue - (jnz_offset + 2)).unwrap();
+    code[je_offset + 1] = u8::try_from(epilogue - (je_offset + 2)).unwrap();
+
+    engine.unicorn.mem_write(TEST_CODE, &code).unwrap();
+    let pica_basic = engine.allocate(64, 8).unwrap();
+    let acquire_suite = engine.acquire_suite_callback_address();
+    engine.write_u64(pica_basic, acquire_suite).unwrap();
+    let mut host = crate::classic::ClassicHost::from_test_engine(engine, TEST_CODE).unwrap();
+    let input = host.test_input_address();
+    host.test_engine_mut()
+        .write_u64(input + abi::IN_PICA_BASICP_OFFSET as u64, pica_basic)
+        .unwrap();
+    let mut definition = vec![0u8; abi::PF_PARAM_DEF_SIZE];
+    definition[abi::PARAM_PARAM_TYPE_OFFSET..abi::PARAM_PARAM_TYPE_OFFSET + 4]
+        .copy_from_slice(&1i32.to_le_bytes());
+    host.prepare_test_user_changed_parameters(vec![definition])
+        .unwrap();
+
+    // Resident session starts with UI suites disabled.
+    assert!(!host.test_ui_session_enabled());
+
+    // During USER_CHANGED_PARAM, PF Param Utils Suite v3 resolves and PF_UpdateParamUI updates ui_flags.
+    let report = host.user_changed_parameter(1).unwrap();
+    assert_eq!(report.selector_error, 0);
+    assert_eq!(report.parameters[0].ui_flags, 1 << 5);
+    // Immediately after returning, ui_session.enabled is restored to false.
+    assert!(!host.test_ui_session_enabled());
+
+    // Subsequent render dispatch must NOT resolve UI-only suites.
+    let input = host.test_input_address();
+    let render_result = host
+        .test_engine_mut()
+        .call_selector_win64(TEST_CODE, [abi::PF_CMD_RENDER as u64, input, 0, 0, 0, 0])
+        .unwrap();
+    assert_eq!(render_result, u32::MAX as u64);
+    let mut resolved_suite = [0u8; 8];
+    host.test_engine_mut()
+        .read(suite_out_addr, &mut resolved_suite)
+        .unwrap();
+    assert_eq!(u64::from_le_bytes(resolved_suite), 0);
+
+    // Even when USER_CHANGED_PARAM returns an error, ui_session.enabled is still restored to false.
+    host.test_engine_mut().write(fail_flag_addr, &[1]).unwrap();
+    assert!(host.user_changed_parameter(1).is_err());
+    assert!(!host.test_ui_session_enabled());
+}
+
+#[test]
 fn ui_update_records_cosmetics_preserves_values_and_rejects_wrong_scope() {
     let mut engine = test_engine(&[0xc3]);
     engine.enable_ui_session().unwrap();
