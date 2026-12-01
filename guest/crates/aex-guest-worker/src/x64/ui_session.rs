@@ -11,6 +11,7 @@ pub(super) const UI_CALLBACK_BASE: u64 = UI_PARAM_SUITE + 0x4000;
 
 #[derive(Default)]
 pub(super) struct UiSessionState {
+    pub(super) mapped: bool,
     pub(super) enabled: bool,
     pub(super) draw: UiDrawState,
     pub(super) return_code: u64,
@@ -25,9 +26,9 @@ pub(super) struct UiSessionState {
 }
 
 impl GuestEngine<'static> {
-    pub fn enable_ui_session(&mut self) -> Result<(), GuestError> {
-        if self.unicorn.get_data().ui_session.enabled {
-            return Err(GuestError::Callback("UI session already enabled".into()));
+    fn ensure_ui_session_mapped(&mut self) -> Result<(), GuestError> {
+        if self.unicorn.get_data().ui_session.mapped {
+            return Ok(());
         }
         uc(
             "map UI suites",
@@ -58,8 +59,41 @@ impl GuestEngine<'static> {
             self.unicorn
                 .mem_protect(UI_PARAM_SUITE, 0x10000, Prot::READ | Prot::EXEC),
         )?;
+        self.unicorn.get_data_mut().ui_session.mapped = true;
+        Ok(())
+    }
+    pub fn enable_ui_session(&mut self) -> Result<(), GuestError> {
+        if self.unicorn.get_data().ui_session.enabled {
+            return Err(GuestError::Callback("UI session already enabled".into()));
+        }
+        self.ensure_ui_session_mapped()?;
         self.unicorn.get_data_mut().ui_session.enabled = true;
         Ok(())
+    }
+    pub fn enter_temporary_ui_session(&mut self) -> Result<(bool, bool), GuestError> {
+        let prev_enabled = self.unicorn.get_data().ui_session.enabled;
+        let prev_dispatching = self.unicorn.get_data().ui_session.dispatching;
+        self.ensure_ui_session_mapped()?;
+        let state = &mut self.unicorn.get_data_mut().ui_session;
+        state.enabled = true;
+        state.dispatching = true;
+        Ok((prev_enabled, prev_dispatching))
+    }
+    pub fn restore_ui_session(&mut self, previous: (bool, bool)) {
+        let state = &mut self.unicorn.get_data_mut().ui_session;
+        state.enabled = previous.0;
+        state.dispatching = previous.1;
+        if !previous.0 && !previous.1 {
+            state.calls.clear();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn ui_session_enabled(&self) -> bool {
+        self.unicorn.get_data().ui_session.enabled
+    }
+    #[cfg(test)]
+    pub(crate) fn set_test_parameter_definitions(&mut self, definitions: Vec<u64>) {
+        self.unicorn.get_data_mut().parameter_definitions = definitions;
     }
     pub fn ui_lifetimes(&self) -> serde_json::Value {
         let state = &self.unicorn.get_data().ui_session;

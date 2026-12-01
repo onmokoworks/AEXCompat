@@ -239,12 +239,19 @@ impl HarnessApp {
                         &parameters,
                         &report["worker_diagnostics"],
                     );
+                    let initial_update_params_ui = report.get("initial_update_params_ui").cloned();
+                    let initial_update_params_ui_error = report
+                        .get("initial_update_params_ui_error")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
                     Ok((
                         capability,
                         parameters,
                         audio_effect_only,
                         inspection_state,
                         collapsed_groups,
+                        initial_update_params_ui,
+                        initial_update_params_ui_error,
                     ))
                 })();
                 match accepted {
@@ -254,9 +261,24 @@ impl HarnessApp {
                         audio_effect_only,
                         inspection_state,
                         collapsed_groups,
+                        initial_update_params_ui,
+                        initial_update_params_ui_error,
                     )) => {
                         self.parameters = normalize_inspected_ui_parameters(&parameters);
                         self.collapsed_groups = collapsed_groups;
+                        let initial_update_status = initial_update_params_ui
+                            .as_ref()
+                            .and_then(|initial_report| {
+                                apply_dynamic_ui_report(&mut self.parameters, initial_report);
+                                user_changed_diagnostic_status(initial_report)
+                            })
+                            .or_else(|| {
+                                initial_update_params_ui_error.map(|error| {
+                                    format!(
+                                        "PF_Cmd_UPDATE_PARAMS_UI failed during inspection; keeping PARAMS_SETUP UI state ({error})."
+                                    )
+                                })
+                            });
                         self.parameter_defaults = self.parameters.clone();
                         self.parameter_inspection_state = inspection_state;
                         self.audio_effect_only = audio_effect_only;
@@ -264,11 +286,13 @@ impl HarnessApp {
                         self.smart_render_advertised = Some(capability.smart_render_advertised);
                         self.smart_render_capability = Some(capability);
                         effect_controls_ready = true;
-                        self.status = parameter_inspection_status(
-                            inspection_state,
-                            &self.parameters,
-                            self.smart_render,
-                        );
+                        self.status = initial_update_status.unwrap_or_else(|| {
+                            parameter_inspection_status(
+                                inspection_state,
+                                &self.parameters,
+                                self.smart_render,
+                            )
+                        });
                     }
                     Err(error) => {
                         self.parameters.clear();

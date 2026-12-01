@@ -54,6 +54,7 @@ std::string serialize_l2_report(const L2ReportContext& c) {
     o << ",\"module_audit_failure\":" << c.module_audit_failure_json;
   o << c.missing_suites_json << c.suite_timeline_json
     << ",\"user_changed_param_requested\":"; boolean(o, c.user_changed_param_requested);
+  o << ",\"update_params_ui_requested\":"; boolean(o, c.update_params_ui_requested);
   o << ",\"user_changed_param_slot\":" << c.user_changed_param_slot << ",\"user_changed_param_error\":" << c.user_changed_param_error
     << ",\"user_changed_parameters\":" << c.user_changed_parameters_json << ",\"return_message\":\"" << bounded_diagnostic_text(c.return_message, 256)
     << "\",\"about_message\":\"" << bounded_diagnostic_text(c.about_message, 256) << "\",\"about_selector_dispatched\":"; boolean(o, c.about_selector_dispatched);

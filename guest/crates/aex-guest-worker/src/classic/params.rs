@@ -161,19 +161,22 @@ impl ClassicHost {
             slot as i32,
         );
         self.engine.write(extra, &extra_bytes)?;
-        let selector_error = self
-            .engine
-            .call_selector_win64(
-                self.entry,
-                [
-                    CMD_USER_CHANGED_PARAM,
-                    self.input,
-                    self.output,
-                    params,
-                    0,
-                    extra,
-                ],
-            )
+        #[cfg(any(not(feature = "native-carrier"), not(target_os = "macos")))]
+        let previous_ui_session = self.engine.enter_temporary_ui_session()?;
+        let selector_result = self.engine.call_selector_win64(
+            self.entry,
+            [
+                CMD_USER_CHANGED_PARAM,
+                self.input,
+                self.output,
+                params,
+                0,
+                extra,
+            ],
+        );
+        #[cfg(any(not(feature = "native-carrier"), not(target_os = "macos")))]
+        self.engine.restore_ui_session(previous_ui_session);
+        let selector_error = selector_result
             .map_err(|source| selector_guest_error("USER_CHANGED_PARAM", source))?
             as i32;
         if selector_error != 0 {
@@ -221,6 +224,9 @@ impl ClassicHost {
             parameter_definitions.push(address);
         }
         let placeholder = self.engine.allocate(1, 1)?;
+        #[cfg(any(not(feature = "native-carrier"), not(target_os = "macos")))]
+        self.engine
+            .set_test_parameter_definitions(parameter_definitions.clone());
         self.sequence_active = true;
         self.frame_resources = Some(FrameResources {
             width: 1,
@@ -244,6 +250,21 @@ impl ClassicHost {
     #[cfg(test)]
     pub(crate) fn test_user_changed_extra(&self) -> Option<u64> {
         self.user_changed_extra
+    }
+
+    #[cfg(all(test, any(not(feature = "native-carrier"), not(target_os = "macos"))))]
+    pub(crate) fn test_ui_session_enabled(&self) -> bool {
+        self.engine.ui_session_enabled()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_engine_mut(&mut self) -> &mut crate::backend::GuestEngine<'static> {
+        &mut self.engine
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_input_address(&self) -> u64 {
+        self.input
     }
 }
 

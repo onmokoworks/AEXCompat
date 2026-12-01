@@ -2853,6 +2853,117 @@ fn unbalanced_suite_leases_ignored_for_non_user_changed_or_failed_tasks() {
     assert!(app.parameters[0].enabled);
 }
 
+fn poll_inspect_parameters_task(
+    parameters: Vec<aexcompat_broker::image_render::InteractiveParameter>,
+    initial_update: Option<serde_json::Value>,
+) -> HarnessApp {
+    let mut app = HarnessApp::new(std::env::temp_dir());
+    app.busy = true;
+    app.task_kind = TaskKind::InspectParameters;
+    let parameter_metadata: Vec<serde_json::Value> = parameters
+        .iter()
+        .map(|parameter| serde_json::json!({"index": parameter.slot, "kind": parameter.kind}))
+        .collect();
+    let mut report = serde_json::json!({
+        "stage": "parameter_inspection",
+        "parameters": parameters,
+        "worker_diagnostics": {
+            "advertised_out_flags": 1u64 << 26,
+            "advertised_out_flags2": 0u64,
+            "smart_render_advertised": false,
+            "update_params_ui_advertised": true,
+            "audio_effect_only": false,
+            "image_render_supported": true,
+            "reported_parameter_count": parameters.len(),
+            "parameter_metadata": parameter_metadata,
+        },
+    });
+    if let Some(initial_update) = initial_update {
+        report["initial_update_params_ui"] = initial_update;
+    }
+    let (tx, rx) = mpsc::channel();
+    tx.send(TaskResult {
+        success: true,
+        body: report.to_string(),
+        output: None,
+        identity: None,
+        operation: Some("inspect_parameters".into()),
+        diagnostic_eligible: false,
+    })
+    .unwrap();
+    app.receiver = Some(rx);
+    let context = egui::Context::default();
+    app.poll(&context);
+    app
+}
+
+#[test]
+fn initial_post_inspection_update_params_ui_applies_flags_and_surfaces_diagnostics() {
+    // Clean initial UPDATE_PARAMS_UI applies disabled + hidden flags cleanly.
+    let clean = poll_inspect_parameters_task(
+        vec![parameter(1, "integer"), parameter(2, "float")],
+        Some(serde_json::json!({
+            "update_params_ui_requested": true,
+            "user_changed_param_requested": false,
+            "update_params_ui_error": 0,
+            "suite_leases_balanced": true,
+            "parameters": [
+                {"index": 1, "ui_flags": 1 << 5},
+                {"index": 2, "ui_flags": 1 << 9}
+            ]
+        })),
+    );
+    assert!(!clean.parameters[0].enabled);
+    assert!(clean.parameters[0].visible);
+    assert!(clean.parameters[1].enabled);
+    assert!(!clean.parameters[1].visible);
+    assert!(!clean.status.contains("PF_Cmd_UPDATE_PARAMS_UI"));
+
+    // Unbalanced suite leases still apply UI flags and surface warning in status.
+    let unbalanced = poll_inspect_parameters_task(
+        vec![parameter(1, "integer"), parameter(2, "float")],
+        Some(serde_json::json!({
+            "update_params_ui_requested": true,
+            "user_changed_param_requested": false,
+            "update_params_ui_error": 0,
+            "suite_leases_balanced": false,
+            "parameters": [
+                {"index": 1, "ui_flags": 1 << 5},
+                {"index": 2, "ui_flags": 0}
+            ]
+        })),
+    );
+    assert!(!unbalanced.parameters[0].enabled);
+    assert!(unbalanced.parameters[1].enabled);
+    assert_eq!(
+        unbalanced.status,
+        "PF_Cmd_UPDATE_PARAMS_UI reported unbalanced suite leases."
+    );
+
+    // Failed initial UPDATE_PARAMS_UI preserves PARAMS_SETUP table and surfaces error.
+    let failed = poll_inspect_parameters_task(
+        vec![parameter(1, "integer"), parameter(2, "float")],
+        Some(serde_json::json!({
+            "update_params_ui_requested": true,
+            "user_changed_param_requested": false,
+            "update_params_ui_error": 4,
+            "suite_leases_balanced": false,
+            "parameters": [
+                {"index": 1, "ui_flags": 1 << 5},
+                {"index": 2, "ui_flags": 1 << 9}
+            ]
+        })),
+    );
+    assert!(failed.parameters[0].enabled);
+    assert!(failed.parameters[0].visible);
+    assert!(failed.parameters[1].enabled);
+    assert!(failed.parameters[1].visible);
+    assert_eq!(
+        failed.status,
+        "PF_Cmd_UPDATE_PARAMS_UI returned 4; its UI changes were not applied. Suite leases were unbalanced."
+    );
+}
+
 #[test]
 fn ae_reference_comparison_reports_exact_and_bounded_pixel_error() {
     let reference_path = temporary_png("reference");

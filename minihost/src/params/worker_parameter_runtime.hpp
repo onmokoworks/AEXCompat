@@ -94,6 +94,7 @@ struct UiState {
   bool update_active{};
   bool user_changed_active{};
   uint32_t update_calls{};
+  bool update_params_ui_requested{};
   bool user_changed_requested{};
   int32_t user_changed_slot{-1};
   int32_t user_changed_error{-1};

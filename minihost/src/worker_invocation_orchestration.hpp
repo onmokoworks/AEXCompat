@@ -100,6 +100,7 @@ struct InvocationState {
     bool outline_mutation_mode{};
     bool mask_attribute_mode{};
     bool user_changed_mode{};
+    bool update_params_ui_mode{};
     bool params_only_mode{};
     // Broker-authorized, one-shot recovery for an inspection whose ordinary
     // lifecycle was already proven to crash only in GLOBAL_SETDOWN. It emits
@@ -132,6 +133,7 @@ struct InvocationState {
     bool aegp_boundary_regression_mode{};
     bool skip_about_mode{};
     bool user_changed_param_requested{};
+    bool update_params_ui_requested{};
     int32_t user_changed_param_slot{-1};
     std::array<float, 4> picker_color{1.0f, 0.25f, 0.75f, 0.5f};
     RequestedAssignments user_changed_parameters;

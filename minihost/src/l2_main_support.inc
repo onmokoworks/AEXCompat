@@ -1691,6 +1691,7 @@ auto& g_active_ui_param_count = g_parameter_runtime.ui.active_param_count;
 auto& g_update_params_ui_active = g_parameter_runtime.ui.update_active;
 auto& g_user_changed_param_active = g_parameter_runtime.ui.user_changed_active;
 auto& g_update_param_ui_calls = g_parameter_runtime.ui.update_calls;
+auto& g_update_params_ui_requested = g_parameter_runtime.ui.update_params_ui_requested;
 auto& g_user_changed_param_requested = g_parameter_runtime.ui.user_changed_requested;
 auto& g_user_changed_param_slot = g_parameter_runtime.ui.user_changed_slot;
 auto& g_user_changed_param_error = g_parameter_runtime.ui.user_changed_error;
@@ -2562,6 +2563,7 @@ std::string build_l2_report_json(
   c.pf_get_current_state_calls = pf_state_stats.get_current_state_calls;
   c.pf_are_states_identical_calls = pf_state_stats.are_states_identical_calls;
   c.suite_leases_balanced = suite_leases_balanced(); c.user_changed_param_requested = g_user_changed_param_requested;
+  c.update_params_ui_requested = g_update_params_ui_requested;
   c.user_changed_param_slot = g_user_changed_param_slot; c.user_changed_param_error = g_user_changed_param_error;
   c.user_changed_parameters_json = requested_parameters_json(g_user_changed_parameters);
   c.missing_suites_json = missing_suites_report_json();

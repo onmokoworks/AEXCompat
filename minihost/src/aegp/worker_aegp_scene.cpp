@@ -3675,6 +3675,32 @@ int32_t __cdecl aegp_set_dynamic_stream_flag_v2(
   return transaction.commit(
       [&]() noexcept {
         value->hidden = hidden;
+        const auto& instance =
+            g_aegp_effect_instances[value->effect_instance_index];
+        if (instance.loaded_plugin && value->param_index > 0) {
+          constexpr uint32_t kParamUiInvisible = 1u << 9;
+          constexpr std::size_t kParamUiFlagsOffset = 4;
+          auto update_ui_flags = [&](std::byte* definition) noexcept {
+            uint32_t ui_flags{};
+            std::memcpy(&ui_flags, definition + kParamUiFlagsOffset,
+                        sizeof(ui_flags));
+            if (hidden) ui_flags |= kParamUiInvisible;
+            else ui_flags &= ~kParamUiInvisible;
+            std::memcpy(definition + kParamUiFlagsOffset, &ui_flags,
+                        sizeof(ui_flags));
+          };
+          auto& param_state = aexcompat::worker_runtime::parameters::state();
+          const auto param_index =
+              static_cast<std::size_t>(value->param_index);
+          if (param_state.ui.active_params &&
+              param_index < param_state.ui.active_param_count &&
+              param_state.ui.active_params[param_index]) {
+            update_ui_flags(static_cast<std::byte*>(
+                param_state.ui.active_params[param_index]));
+          } else if (param_index - 1 < param_state.records.size()) {
+            update_ui_flags(param_state.records[param_index - 1].raw.data());
+          }
+        }
         return true;
       },
       []() noexcept { bump_render_project_timestamp(); }) ? 0 : 4;

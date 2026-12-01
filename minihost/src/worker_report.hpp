@@ -36,7 +36,7 @@ struct L2ReportContext {
   bool update_params_ui_advertised{}, query_dynamic_flags_advertised{}, conditional_ui_selectors_dispatched{};
   int32_t update_params_ui_error{}, query_dynamic_flags_error{};
   uint32_t update_param_ui_calls{}, pf_get_current_state_calls{}, pf_are_states_identical_calls{};
-  bool suite_leases_balanced{}, user_changed_param_requested{};
+  bool suite_leases_balanced{}, user_changed_param_requested{}, update_params_ui_requested{};
   int32_t user_changed_param_slot{}, user_changed_param_error{};
   std::string user_changed_parameters_json, unsupported_suite_calls_json;
   std::string bee_facade_json;
