@@ -1509,6 +1509,51 @@ pub(super) fn update_params_ui_failure(report: &serde_json::Value) -> Option<i64
         .filter(|error| *error != 0 && *error != -1)
 }
 
+/// Whether the one-shot supervised-parameter worker (`--user-changed`) reported
+/// unbalanced suite leases (`suite_leases_balanced: false`).
+///
+/// Plug-ins such as Cycore can legitimately leave suite leases unbalanced when
+/// `UPDATE_PARAMS_UI` runs without a full AE UI lifecycle (#1156), while still
+/// returning valid `USER_CHANGED_PARAM` / `UPDATE_PARAMS_UI` UI flags in an
+/// isolated one-shot worker that exits immediately. We therefore still apply
+/// the UI flag updates via `apply_dynamic_ui_report` and surface this warning
+/// in the GUI status (#1862).
+pub(super) fn user_changed_suite_leases_unbalanced(report: &serde_json::Value) -> bool {
+    report.get("user_changed_param_requested") == Some(&serde_json::json!(true))
+        && report.get("suite_leases_balanced") == Some(&serde_json::json!(false))
+}
+
+/// Status message for diagnostics surfaced on the supervised-parameter route
+/// (`--user-changed`), covering `UPDATE_PARAMS_UI` errors (#1858) and
+/// unbalanced suite leases (#1862).
+///
+/// Returns `None` when neither condition is present (including when
+/// `suite_leases_balanced` is `true` or absent).
+pub(super) fn user_changed_diagnostic_status(report: &serde_json::Value) -> Option<String> {
+    match (
+        update_params_ui_failure(report),
+        user_changed_suite_leases_unbalanced(report),
+    ) {
+        (Some(error), true) => Some(format!(
+            "PF_Cmd_UPDATE_PARAMS_UI returned {error}; its UI changes were not applied. Suite leases were unbalanced."
+        )),
+        (Some(error), false) => Some(format!(
+            "PF_Cmd_UPDATE_PARAMS_UI returned {error}; its UI changes were not applied."
+        )),
+        (None, true) => Some("PF_Cmd_USER_CHANGED_PARAM reported unbalanced suite leases.".into()),
+        (None, false) => None,
+    }
+}
+
+/// Applies dynamic UI flags (`PF_PUI_DISABLED`, `PF_PUI_INVISIBLE`) returned by
+/// a successful `PF_Cmd_USER_CHANGED_PARAM` report atomically across all
+/// parameters.
+///
+/// Intentionally still applies valid UI flag updates when
+/// `suite_leases_balanced` is `false` (#1862): the one-shot discovery worker
+/// exits immediately, and plug-ins such as Cycore (#1156) can report unbalanced
+/// UI-only suite leases while returning valid parameter UI flags. The imbalance
+/// is surfaced separately in the GUI status via `user_changed_diagnostic_status`.
 pub(super) fn apply_dynamic_ui_report(
     parameters: &mut [aexcompat_broker::image_render::InteractiveParameter],
     report: &serde_json::Value,

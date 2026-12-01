@@ -34,7 +34,8 @@ use super::render_contract::{
     parameter_inspection_status, prepare_render_preview, receive_task_result,
     render_action_enabled, render_diagnostics, report_ui_output_failure, typed_failure_document,
     typed_request_dependencies, typed_request_document, typed_request_render_settings,
-    typed_request_timing, visible_report_summary,
+    typed_request_timing, update_params_ui_failure, user_changed_diagnostic_status,
+    user_changed_suite_leases_unbalanced, visible_report_summary,
 };
 use super::ui::AexUiKit;
 use super::viewer::{canonical_deverbatim, is_supported_input_image};
@@ -2705,6 +2706,151 @@ fn supervised_change_applies_dynamic_ui_flags_atomically() {
     });
     assert!(!apply_dynamic_ui_report(&mut parameters, &incomplete));
     assert_eq!(serde_json::to_value(&parameters).unwrap(), before);
+}
+
+fn poll_user_changed_task(
+    parameters: Vec<aexcompat_broker::image_render::InteractiveParameter>,
+    success: bool,
+    report: serde_json::Value,
+) -> HarnessApp {
+    let mut app = HarnessApp::new(std::env::temp_dir());
+    app.parameters = parameters;
+    app.busy = true;
+    app.task_kind = TaskKind::Generic;
+    let (tx, rx) = mpsc::channel();
+    tx.send(TaskResult {
+        success,
+        body: report.to_string(),
+        output: None,
+        identity: None,
+        operation: Some("user_changed_parameter".into()),
+        diagnostic_eligible: false,
+    })
+    .unwrap();
+    app.receiver = Some(rx);
+    let context = egui::Context::default();
+    app.poll(&context);
+    app
+}
+
+#[test]
+fn supervised_change_surfaces_unbalanced_suite_leases_and_still_applies_ui_flags() {
+    let mut parameters = vec![parameter(1, "integer"), parameter(2, "float")];
+    parameters[0].supervised = true;
+    let report = serde_json::json!({
+        "user_changed_param_requested": true,
+        "user_changed_param_error": 0,
+        "update_params_ui_error": 0,
+        "suite_leases_balanced": false,
+        "parameters": [
+            {"index": 1, "ui_flags": 1 << 5},
+            {"index": 2, "ui_flags": 1 << 9}
+        ]
+    });
+    assert!(user_changed_suite_leases_unbalanced(&report));
+    assert_eq!(update_params_ui_failure(&report), None);
+    assert_eq!(
+        user_changed_diagnostic_status(&report).as_deref(),
+        Some("PF_Cmd_USER_CHANGED_PARAM reported unbalanced suite leases.")
+    );
+
+    let app = poll_user_changed_task(parameters, true, report);
+    assert_eq!(
+        app.status,
+        "PF_Cmd_USER_CHANGED_PARAM reported unbalanced suite leases."
+    );
+    assert!(!app.parameters[0].enabled);
+    assert!(app.parameters[0].visible);
+    assert!(app.parameters[1].enabled);
+    assert!(!app.parameters[1].visible);
+}
+
+#[test]
+fn supervised_change_with_balanced_or_absent_suite_leases_keeps_clean_status() {
+    for report in [
+        serde_json::json!({
+            "user_changed_param_requested": true,
+            "user_changed_param_error": 0,
+            "update_params_ui_error": 0,
+            "suite_leases_balanced": true,
+            "parameters": [
+                {"index": 1, "ui_flags": 1 << 5},
+                {"index": 2, "ui_flags": 0}
+            ]
+        }),
+        serde_json::json!({
+            "user_changed_param_requested": true,
+            "user_changed_param_error": 0,
+            "parameters": [
+                {"index": 1, "ui_flags": 1 << 5},
+                {"index": 2, "ui_flags": 0}
+            ]
+        }),
+    ] {
+        assert!(!user_changed_suite_leases_unbalanced(&report));
+        assert_eq!(user_changed_diagnostic_status(&report), None);
+        let mut parameters = vec![parameter(1, "integer"), parameter(2, "float")];
+        parameters[0].supervised = true;
+        let app = poll_user_changed_task(parameters, true, report);
+        assert_eq!(app.status, "Completed");
+        assert!(!app.parameters[0].enabled);
+        assert!(app.parameters[1].enabled);
+    }
+}
+
+#[test]
+fn supervised_change_surfaces_both_update_params_ui_failure_and_unbalanced_suite_leases() {
+    let mut parameters = vec![parameter(1, "integer"), parameter(2, "float")];
+    parameters[0].supervised = true;
+    let report = serde_json::json!({
+        "user_changed_param_requested": true,
+        "user_changed_param_error": 0,
+        "update_params_ui_error": 4,
+        "suite_leases_balanced": false,
+        "parameters": [
+            {"index": 1, "ui_flags": 0},
+            {"index": 2, "ui_flags": 1 << 5}
+        ]
+    });
+    assert_eq!(update_params_ui_failure(&report), Some(4));
+    assert!(user_changed_suite_leases_unbalanced(&report));
+    assert_eq!(
+        user_changed_diagnostic_status(&report).as_deref(),
+        Some(
+            "PF_Cmd_UPDATE_PARAMS_UI returned 4; its UI changes were not applied. Suite leases were unbalanced."
+        )
+    );
+
+    let app = poll_user_changed_task(parameters, true, report);
+    assert_eq!(
+        app.status,
+        "PF_Cmd_UPDATE_PARAMS_UI returned 4; its UI changes were not applied. Suite leases were unbalanced."
+    );
+    // Worker already rolled back UPDATE_PARAMS_UI writes and kept USER_CHANGED_PARAM flags (#1858).
+    assert!(app.parameters[0].enabled);
+    assert!(!app.parameters[1].enabled);
+}
+
+#[test]
+fn unbalanced_suite_leases_ignored_for_non_user_changed_or_failed_tasks() {
+    let non_user_changed = serde_json::json!({
+        "user_changed_param_requested": false,
+        "suite_leases_balanced": false,
+    });
+    assert!(!user_changed_suite_leases_unbalanced(&non_user_changed));
+    assert_eq!(user_changed_diagnostic_status(&non_user_changed), None);
+
+    let mut parameters = vec![parameter(1, "integer")];
+    parameters[0].supervised = true;
+    let failed_report = serde_json::json!({
+        "user_changed_param_requested": true,
+        "user_changed_param_error": 0,
+        "suite_leases_balanced": false,
+        "parameters": [{"index": 1, "ui_flags": 1 << 5}]
+    });
+    let app = poll_user_changed_task(parameters, false, failed_report);
+    assert_eq!(app.status, "Failed safely");
+    assert!(app.parameters[0].enabled);
 }
 
 #[test]

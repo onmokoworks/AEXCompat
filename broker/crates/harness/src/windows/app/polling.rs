@@ -8,7 +8,7 @@ use super::super::render_contract::{
     ParameterInspectionState, TaskKind, apply_dynamic_ui_report, compatibility_matrix,
     failure_diagnostics, native_failure_status, parameter_inspection_state,
     parameter_inspection_status, prepare_render_preview, receive_task_result, render_diagnostics,
-    report_ui_output_failure, update_params_ui_failure,
+    report_ui_output_failure, user_changed_diagnostic_status,
 };
 use super::super::viewer::PREVIEW_TEXTURE_OPTIONS;
 use super::{HarnessApp, normalize_inspected_ui_parameters};
@@ -308,12 +308,12 @@ impl HarnessApp {
             self.pixel_comparison = None;
             self.viewer_mode = 1;
         }
-        if let Ok(report) = serde_json::from_str::<serde_json::Value>(&result.body) {
+        if result.success
+            && let Ok(report) = serde_json::from_str::<serde_json::Value>(&result.body)
+        {
             apply_dynamic_ui_report(&mut self.parameters, &report);
-            if let Some(error) = update_params_ui_failure(&report) {
-                self.status = format!(
-                    "PF_Cmd_UPDATE_PARAMS_UI returned {error}; its UI changes were not applied."
-                );
+            if let Some(status) = user_changed_diagnostic_status(&report) {
+                self.status = status;
             }
         }
         self.report = inspection_blocker.unwrap_or(result.body);
