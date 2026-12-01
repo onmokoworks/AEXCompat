@@ -456,8 +456,14 @@ pub(crate) fn audit_process(pid: u32) -> Result<(), String> {
         ));
     }
     if child_count as usize > MAX_CHILD_PROCESSES {
+        let observed = children[..(child_count as usize).min(children.len())]
+            .iter()
+            .filter(|&&child_pid| child_pid > 0)
+            .map(|child_pid| child_pid.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         return Err(format!(
-            "macos_worker_child_limit: pid {pid} has at least {child_count} child processes; limit is {MAX_CHILD_PROCESSES}"
+            "macos_worker_child_limit: pid {pid} has at least {child_count} child processes (observed=[{observed}]); limit is {MAX_CHILD_PROCESSES}"
         ));
     }
     Ok(())
@@ -941,6 +947,33 @@ mod tests {
         assert!(text.contains("ssh=\n"));
     }
 
+    fn wait_for_marker(child: &mut Child, marker: &Path, timeout: Duration) -> String {
+        let started = Instant::now();
+        loop {
+            if let Ok(contents) = fs::read_to_string(marker)
+                && contents.ends_with('\n')
+            {
+                return contents;
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                let _ = terminate_process_group(child);
+                panic!(
+                    "fixture exited ({status}) before completing marker {}",
+                    marker.display()
+                );
+            }
+            if started.elapsed() >= timeout {
+                let _ = terminate_process_group(child);
+                panic!(
+                    "fixture did not complete marker {} within {}ms",
+                    marker.display(),
+                    timeout.as_millis()
+                );
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn timeout_kills_the_worker_process_group_and_reaps_leader() {
         let session = WorkerSession::create().unwrap();
@@ -951,11 +984,14 @@ mod tests {
             SecurityTier::NativeCarrierTrustedOnly,
             ResourceLimits::default(),
         );
+        // Use shell builtin `printf` (no external `mv` fork) so this timeout
+        // fixture never creates a transient child process.
         command
             .arg("-c")
-            .arg("echo $$ > child-started; while :; do :; done");
-        let child = command.spawn().unwrap();
+            .arg("printf '%s\\n' \"$$\" > child-started; while :; do :; done");
+        let mut child = command.spawn().unwrap();
         let pid = child.id();
+        let _ = wait_for_marker(&mut child, &marker, Duration::from_secs(2));
         let error = wait_bounded(child, Duration::from_millis(100)).unwrap_err();
         assert!(error.contains("macos_worker_timeout"), "{error}");
         assert!(marker.is_file());
@@ -974,18 +1010,23 @@ mod tests {
             ResourceLimits::default(),
         );
         let marker = session.root().join("child-pid");
+        // Write with shell builtin `printf` (no external `mv` fork) so `sleep`
+        // is the sole child process when `wait_bounded` audits the leader.
         command
             .arg("-c")
-            .arg("sleep 30 & echo $! > child-pid; wait");
-        let child = command.spawn().unwrap();
+            .arg("sleep 30 & printf '%s\\n' \"$!\" > child-pid; wait");
+        let mut child = command.spawn().unwrap();
         let pid = child.id();
+        let child_pid = wait_for_marker(&mut child, &marker, Duration::from_secs(2))
+            .trim()
+            .parse::<libc::pid_t>()
+            .unwrap();
         let error = wait_bounded(child, Duration::from_secs(2)).unwrap_err();
         assert!(error.contains("macos_worker_child_limit"), "{error}");
-        let child_pid = fs::read_to_string(marker)
-            .unwrap()
-            .trim()
-            .parse::<i32>()
-            .unwrap();
+        assert!(
+            error.contains(&format!("observed=[{child_pid}]")),
+            "{error}"
+        );
         // SAFETY: signal 0 only probes existence of the exact former leader.
         let probe = unsafe { libc::kill(pid as libc::pid_t, 0) };
         assert_eq!(probe, -1, "worker leader {pid} still exists");
@@ -1005,16 +1046,28 @@ mod tests {
         );
         let marker = session.root().join("escaped-child-pid");
         command.arg("-c").arg(
-            "/usr/bin/python3 -c 'import os,time; os.setsid(); time.sleep(30)' & echo $! > escaped-child-pid; wait",
+            "/usr/bin/python3 -c 'import os,time; os.setsid(); f=open(\"escaped-child-pid.tmp\",\"w\"); f.write(f\"{os.getpid()}\\n\"); f.close(); os.replace(\"escaped-child-pid.tmp\",\"escaped-child-pid\"); time.sleep(30)' & wait",
         );
-        let child = command.spawn().unwrap();
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        let child_pid = wait_for_marker(&mut child, &marker, Duration::from_secs(5))
+            .trim()
+            .parse::<libc::pid_t>()
+            .unwrap();
+        // SAFETY: getpgid only inspects the process group of the recorded fixture PID.
+        let child_pgid = unsafe { libc::getpgid(child_pid) };
+        assert_eq!(
+            child_pgid, child_pid,
+            "fixture child {child_pid} did not become its own process group leader (pgid={child_pgid})"
+        );
+        assert_ne!(
+            child_pgid, pid as libc::pid_t,
+            "fixture child {child_pid} did not escape leader process group {pid}"
+        );
         let error = wait_bounded(child, Duration::from_secs(2)).unwrap_err();
         assert!(error.contains("macos_worker_child_limit"), "{error}");
-        let child_pid = fs::read_to_string(marker)
-            .unwrap()
-            .trim()
-            .parse::<i32>()
-            .unwrap();
+        // SAFETY: signal 0 only probes existence of the exact former leader.
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, -1);
         // SAFETY: signal 0 only probes the exact recorded fixture PID.
         assert_eq!(unsafe { libc::kill(child_pid, 0) }, -1);
     }
