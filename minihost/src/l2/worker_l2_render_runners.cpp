@@ -381,8 +381,8 @@ int run_classic_render_route(const ClassicRenderRouteRequest& request,
       ? worker_runtime::effect_bootstrap::dispatch_pixel_bytes(
             invocation.external_pixel_bytes,
             request.cluster_swap_context->current_advertised_out_flags,
-            request.cluster_swap_context->current_advertised_out_flags2) ==
-            invocation.external_pixel_bytes
+            request.cluster_swap_context->current_advertised_out_flags2,
+            false) == invocation.external_pixel_bytes
       : bootstrap.depth_supported;
   classic_inputs.dispatch_pixel_bytes = dispatch.dispatch_pixel_bytes;
   classic_inputs.session_pixel_bytes =

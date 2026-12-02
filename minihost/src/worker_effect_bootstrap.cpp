@@ -24,10 +24,16 @@ T read(const std::array<std::byte, N>& bytes, std::size_t offset) {
 }  // namespace
 
 int32_t dispatch_pixel_bytes(int32_t session_pixel_bytes, uint32_t out_flags,
-                             uint32_t out_flags2) {
-  // PF_OutFlag_DEEP_COLOR_AWARE and PF_OutFlag2_FLOAT_COLOR_AWARE.
+                             uint32_t out_flags2, bool smart_render) {
+  // PF_OutFlag_DEEP_COLOR_AWARE, PF_OutFlag2_SUPPORTS_SMART_RENDER, and
+  // PF_OutFlag2_FLOAT_COLOR_AWARE.
   const bool deep = (out_flags & (1u << 25)) != 0;
-  const bool floating = (out_flags2 & (1u << 12)) != 0;
+  const bool supports_smart = (out_flags2 & (1u << 10)) != 0;
+  // In After Effects, FLOAT_COLOR_AWARE requires SUPPORTS_SMART_RENDER and
+  // applies to SmartFX only; classic PF_Cmd_RENDER on a SmartFX-capable
+  // plug-in only expects 8-bit or 16-bit (PF_WORLD_IS_DEEP) worlds (#1840).
+  const bool floating =
+      (out_flags2 & (1u << 12)) != 0 && (smart_render || !supports_smart);
   if (session_pixel_bytes == 16) return floating ? 16 : (deep ? 8 : 4);
   if (session_pixel_bytes == 8) return deep ? 8 : (floating ? 16 : 4);
   return session_pixel_bytes;
@@ -35,29 +41,92 @@ int32_t dispatch_pixel_bytes(int32_t session_pixel_bytes, uint32_t out_flags,
 
 bool verify_dispatch_pixel_depth_rule() {
   constexpr uint32_t kDeep = 1u << 25;   // PF_OutFlag_DEEP_COLOR_AWARE
+  constexpr uint32_t kSmart = 1u << 10;  // PF_OutFlag2_SUPPORTS_SMART_RENDER
   constexpr uint32_t kFloat = 1u << 12;  // PF_OutFlag2_FLOAT_COLOR_AWARE
-  struct Case { int32_t session; uint32_t flags; uint32_t flags2; int32_t expected; };
-  // Every (deep, float) x (8, 16, 32 bpc) combination, spelled out rather than
-  // recomputed from the rule: a table that restates the implementation would
-  // pass against any edit to it.
+  struct Case {
+    int32_t session;
+    uint32_t flags;
+    uint32_t flags2;
+    bool smart_render;
+    int32_t expected;
+  };
+  // Every (deep, float, supports_smart) x (classic, smart) x (8, 16, 32 bpc)
+  // combination, spelled out rather than recomputed from the rule: a table
+  // that restates the implementation would pass against any edit to it.
   constexpr Case cases[] = {
-      {4, 0, 0, 4}, {4, kDeep, 0, 4}, {4, 0, kFloat, 4}, {4, kDeep, kFloat, 4},
-      {8, 0, 0, 4}, {8, kDeep, 0, 8}, {8, 0, kFloat, 16}, {8, kDeep, kFloat, 8},
-      {16, 0, 0, 4}, {16, kDeep, 0, 8}, {16, 0, kFloat, 16},
-      {16, kDeep, kFloat, 16},
+      // 8-bpc session: always 8-bit regardless of flags or path.
+      {4, 0, 0, false, 4},
+      {4, kDeep, 0, false, 4},
+      {4, 0, kFloat, false, 4},
+      {4, kDeep, kFloat, false, 4},
+      {4, 0, kSmart, false, 4},
+      {4, kDeep, kSmart, false, 4},
+      {4, 0, kSmart | kFloat, false, 4},
+      {4, kDeep, kSmart | kFloat, false, 4},
+      {4, 0, 0, true, 4},
+      {4, kDeep, 0, true, 4},
+      {4, 0, kFloat, true, 4},
+      {4, kDeep, kFloat, true, 4},
+      {4, 0, kSmart, true, 4},
+      {4, kDeep, kSmart, true, 4},
+      {4, 0, kSmart | kFloat, true, 4},
+      {4, kDeep, kSmart | kFloat, true, 4},
+      // 16-bpc session, classic path: SmartFX plug-ins do not take float32 on
+      // classic PF_Cmd_RENDER; classic-only float probes still do.
+      {8, 0, 0, false, 4},
+      {8, kDeep, 0, false, 8},
+      {8, 0, kFloat, false, 16},
+      {8, kDeep, kFloat, false, 8},
+      {8, 0, kSmart, false, 4},
+      {8, kDeep, kSmart, false, 8},
+      {8, 0, kSmart | kFloat, false, 4},
+      {8, kDeep, kSmart | kFloat, false, 8},
+      // 16-bpc session, smart path: float-only promotes to float32.
+      {8, 0, 0, true, 4},
+      {8, kDeep, 0, true, 8},
+      {8, 0, kFloat, true, 16},
+      {8, kDeep, kFloat, true, 8},
+      {8, 0, kSmart, true, 4},
+      {8, kDeep, kSmart, true, 8},
+      {8, 0, kSmart | kFloat, true, 16},
+      {8, kDeep, kSmart | kFloat, true, 8},
+      // 32-bpc session, classic path: SmartFX plug-ins narrow to 16-bit or
+      // 8-bit on classic PF_Cmd_RENDER (#1840).
+      {16, 0, 0, false, 4},
+      {16, kDeep, 0, false, 8},
+      {16, 0, kFloat, false, 16},
+      {16, kDeep, kFloat, false, 16},
+      {16, 0, kSmart, false, 4},
+      {16, kDeep, kSmart, false, 8},
+      {16, 0, kSmart | kFloat, false, 4},
+      {16, kDeep, kSmart | kFloat, false, 8},
+      // 32-bpc session, smart path: FLOAT_COLOR_AWARE dispatches at float32.
+      {16, 0, 0, true, 4},
+      {16, kDeep, 0, true, 8},
+      {16, 0, kFloat, true, 16},
+      {16, kDeep, kFloat, true, 16},
+      {16, 0, kSmart, true, 4},
+      {16, kDeep, kSmart, true, 8},
+      {16, 0, kSmart | kFloat, true, 16},
+      {16, kDeep, kSmart | kFloat, true, 16},
   };
   for (const auto& entry : cases)
-    if (dispatch_pixel_bytes(entry.session, entry.flags, entry.flags2) !=
-        entry.expected) return false;
-  // Unrelated flags must not move the answer: everything but the two bits.
+    if (dispatch_pixel_bytes(entry.session, entry.flags, entry.flags2,
+                             entry.smart_render) != entry.expected)
+      return false;
+  // Unrelated flags must not move the answer: everything but the three bits.
   const uint32_t noise = ~(kDeep);
-  const uint32_t noise2 = ~(kFloat);
-  if (dispatch_pixel_bytes(8, noise, noise2) != 4) return false;
-  if (dispatch_pixel_bytes(16, noise, noise2) != 4) return false;
+  const uint32_t noise2 = ~(kFloat | kSmart);
+  for (const bool smart_render : {false, true}) {
+    if (dispatch_pixel_bytes(8, noise, noise2, smart_render) != 4) return false;
+    if (dispatch_pixel_bytes(16, noise, noise2, smart_render) != 4) return false;
+  }
   // A session depth the transport does not carry is the caller's contract
   // violation and passes through unchanged rather than being substituted.
   for (const int32_t outside : {0, 1, 2, 3, 5, 12, 32, -4})
-    if (dispatch_pixel_bytes(outside, 0, 0) != outside) return false;
+    for (const bool smart_render : {false, true})
+      if (dispatch_pixel_bytes(outside, 0, 0, smart_render) != outside)
+        return false;
   return true;
 }
 
@@ -169,7 +238,7 @@ Result run(State& state, EffectEntry entry, const AbiHooks& abi,
   result.shrink_buffer_advertised = (result.advertised_out_flags & (1u << 12)) != 0;
   result.depth_supported =
       dispatch_pixel_bytes(request.external_pixel_bytes, result.advertised_out_flags,
-                           result.advertised_out_flags2) ==
+                           result.advertised_out_flags2, request.smart_render) ==
       request.external_pixel_bytes;
   result.depth_dispatchable = request.external_pixel_bytes == 4 ||
       request.external_pixel_bytes == 8 || request.external_pixel_bytes == 16;

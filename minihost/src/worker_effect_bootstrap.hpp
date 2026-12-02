@@ -65,6 +65,7 @@ struct Request {
   int32_t time_step{1};
   int32_t total_time{};
   uint32_t time_scale{1};
+  bool smart_render{false};
 };
 
 struct RuntimeHooks {
@@ -142,16 +143,28 @@ struct Result {
 /// rule's choice and is not measured against AE
 /// (`docs/DEPTH_FALLBACK_OBSERVATION_2026-09-17.md`).
 ///
+/// On the classic `PF_Cmd_RENDER` path (`smart_render == false`), a plug-in
+/// that advertises `PF_OutFlag2_SUPPORTS_SMART_RENDER` declares
+/// `PF_OutFlag2_FLOAT_COLOR_AWARE` for its SmartFX entry point: in After
+/// Effects, `PF_Cmd_RENDER` only receives 8-bit or 16-bit (`PF_WORLD_IS_DEEP`)
+/// worlds and never float32 worlds (#1840). Classic dispatch therefore ignores
+/// `FLOAT_COLOR_AWARE` when `SUPPORTS_SMART_RENDER` is set, falling back to
+/// 16-bit (`DEEP_COLOR_AWARE`) or 8-bit and letting `conform_pixel_depth`
+/// widen the frame back to the session slot. Classic-only test probes that
+/// advertise `FLOAT_COLOR_AWARE` without `SUPPORTS_SMART_RENDER` keep
+/// dispatching at float32.
+///
 /// `session_pixel_bytes` outside {4, 8, 16} is returned unchanged: the caller
 /// owns that contract and a silent substitution would hide the violation.
 int32_t dispatch_pixel_bytes(int32_t session_pixel_bytes, uint32_t out_flags,
-                             uint32_t out_flags2);
+                             uint32_t out_flags2, bool smart_render);
 
-// Self-test: the rule above over every combination of the two advertised bits
-// and every session depth the transport carries - an advertised depth is never
-// narrowed, an unadvertised one lands on the nearest advertised depth above it
-// or else the deepest below it,
-// 8-bit is the floor, and an out-of-contract session depth passes through.
+// Self-test: the rule above over every combination of the three advertised bits
+// (DEEP, FLOAT, SUPPORTS_SMART_RENDER), both render paths (classic/smart), and
+// every session depth the transport carries - SmartFX plug-ins narrow float32
+// on classic PF_Cmd_RENDER, unadvertised depths land on the nearest eligible
+// advertised depth above or else the deepest below, 8-bit is the floor, and an
+// out-of-contract session depth passes through.
 bool verify_dispatch_pixel_depth_rule();
 
 // Installs the input/utility/color callback tables into the ABI buffers and

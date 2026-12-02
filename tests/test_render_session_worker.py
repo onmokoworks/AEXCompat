@@ -27,6 +27,9 @@ AEX = ROOT / "target" / "pf-sampling-probe-build" / "Release" / "pf_sampling_pro
 PARAMETER_ECHO_AEX = (
     ROOT / "target" / "pf-parameter-echo-probe-build" / "Release"
     / "pf_parameter_echo_probe.aex")
+SMART_GEOMETRY_AEX = (
+    ROOT / "target" / "pf-smart-geometry-probe-build" / "Release"
+    / "pf_smart_geometry_probe.aex")
 
 HEADER_BYTES = 4096
 SLOT_ALIGNMENT = 4096
@@ -449,6 +452,64 @@ def test_classic_session_dispatches_a_float_only_plug_in_at_float32():
         if process.poll() is None:
             process.kill()
             process.communicate(timeout=30)
+
+
+def test_classic_session_narrows_smart_float_plug_in_at_argb32f():
+    """A SmartFX-capable plug-in advertising FLOAT_COLOR_AWARE declares float32
+    for SmartFX, not for classic PF_Cmd_RENDER (#1840). On a classic argb32f
+    session it must dispatch at 16-bit when DEEP_COLOR_AWARE is set (or 8-bit
+    when only FLOAT_COLOR_AWARE is set) and widen back into the argb32f slot;
+    on a classic argb16 session, a float-only SmartFX plug-in also narrows to
+    8-bit rather than promoting classic to float32.
+    """
+    if not WORKER.is_file():
+        pytest.skip("aex_worker.exe is not built; run the minihost build")
+    if not SMART_GEOMETRY_AEX.is_file():
+        pytest.skip("pf_smart_geometry_probe.aex is not built")
+    for variant, depth_code, slot_bpp, command, expected_format, expected_dispatch in (
+        (None, 32, 16, "--render-session32-v1", "argb32f", 8),
+        ("floatonly-smart32", 32, 16, "--render-session32-v1", "argb32f", 4),
+        ("floatonly-smart16", 16, 8, "--render-session16-v1", "argb16", 4),
+    ):
+        transport = SessionTransport(depth_code=depth_code,
+                                     output_pixel_bytes=slot_bpp)
+        process = _spawn(transport, aex=SMART_GEOMETRY_AEX,
+                         command=command, variant=variant)
+        try:
+            transport.write_input(11, 1)
+            transport.send(render_frame_message(0, 0))
+            done = transport.receive()
+            assert done is not None, "worker closed the response pipe early"
+            assert done["status"] == "ok", json.dumps(done)
+            output = done["output"]
+            assert output["pixel_format"] == expected_format
+            assert output["rowbytes"] == WIDTH * slot_bpp
+            assert output["packed_bytes"] == WIDTH * HEIGHT * slot_bpp
+            assert output["advertised_depth_supported"] is False
+            assert output["planned_dispatch_pixel_bytes"] == expected_dispatch
+            assert output["dispatch_pixel_bytes"] == expected_dispatch
+            raw_pixels = transport.output_bytes(WIDTH * HEIGHT * slot_bpp)
+            if slot_bpp == 16:
+                first_pixel = struct.unpack_from("<4f", raw_pixels, 0)
+                assert all(abs(c) <= 1.0 for c in first_pixel), first_pixel
+                assert first_pixel[0] == pytest.approx(1.0), first_pixel
+            else:
+                first_pixel = struct.unpack_from("<4H", raw_pixels, 0)
+                assert first_pixel[0] == 32768, first_pixel
+            transport.send({"v": 1, "type": "close"})
+            code, stdout, stderr = _finish(process)
+            assert code == 0, (code, stderr[-800:])
+            report = json.loads(stdout.strip())
+            assert report["pixel_format"] == expected_format
+            assert report["rowbytes"] == WIDTH * slot_bpp
+            assert report["undefined_tail_bytes_per_row"] == 0
+            assert report["advertised_depth_supported"] is False
+            assert report["depth_supported"] is True
+            assert report["dispatch_pixel_bytes"] == expected_dispatch
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=30)
 
 
 def test_session_renders_frames_with_persistent_sequence_and_packed_extents():

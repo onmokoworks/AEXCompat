@@ -621,9 +621,10 @@ impl RenderSession {
                             POST_TERMINATION_COLLECT_TIMEOUT,
                         ));
                     }
-                    let depth_provenance = match output
-                        .depth_provenance(self.geometry.pixel_format.bytes_per_pixel() as u32)
-                    {
+                    let depth_provenance = match output.depth_provenance(
+                        self.geometry.pixel_format.bytes_per_pixel() as u32,
+                        self.smart,
+                    ) {
                         Ok(depth) => depth,
                         Err(detail) => {
                             return Err(self.invalidate(
