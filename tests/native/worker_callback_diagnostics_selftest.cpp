@@ -21,6 +21,25 @@ int main() {
           static_cast<aexcompat::callback_diagnostics::Callback>(callback), 4,
           static_cast<aexcompat::callback_diagnostics::Reason>(reason));
   if (aexcompat::callback_diagnostics::snapshot_json().size() > 32 * 1024) return 6;
+  // First-failures buffer must cap at FIRST_FAILURES_CAPACITY (8) even when
+  // hundreds of failures were recorded, and retain the earliest sequence IDs.
+  if (aexcompat::callback_diagnostics::first_failure_count() !=
+      aexcompat::callback_diagnostics::FIRST_FAILURES_CAPACITY) return 7;
+  if (aexcompat::callback_diagnostics::first_failure_entries()[0].sequence != 0 ||
+      aexcompat::callback_diagnostics::first_failure_entries()[7].sequence != 7) return 8;
+  aexcompat::callback_diagnostics::reset();
+  if (aexcompat::callback_diagnostics::first_failure_count() != 0) return 9;
+  // Verify that >32 subsequent successes evict the earliest failures from the
+  // 32-entry history ring while preserving them in callback_first_failures.
+  aexcompat::callback_diagnostics::record(
+      aexcompat::callback_diagnostics::Callback::Copy, 516,
+      aexcompat::callback_diagnostics::Reason::MissingWorld);
+  for (int i = 0; i < 40; ++i)
+    aexcompat::callback_diagnostics::record(
+        aexcompat::callback_diagnostics::Callback::Iterate, 0);
+  if (aexcompat::callback_diagnostics::first_failure_count() != 1 ||
+      aexcompat::callback_diagnostics::first_failure_entries()[0].sequence != 0 ||
+      aexcompat::callback_diagnostics::first_failure_entries()[0].result != 516) return 10;
   aexcompat::callback_diagnostics::reset();
   {
     Session session;

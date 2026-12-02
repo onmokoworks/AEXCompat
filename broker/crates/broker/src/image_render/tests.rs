@@ -3398,6 +3398,20 @@ fn structured_worker_report_supplies_bounded_unique_unsupported_suite_calls() {
         }));
     }
 
+    let mut first_failures = vec![
+        // Forged zero-result and malformed entries must be dropped without
+        // consuming the 8-entry budget for valid failures.
+        json!({"sequence": 99, "callback": "iterate", "result": 0, "reason": "none"}),
+        json!({"sequence": "bad", "callback": "copy", "result": 516, "reason": "missing_world"}),
+    ];
+    for seq in 0..10u64 {
+        first_failures.push(json!({
+            "sequence": seq,
+            "callback": "copy",
+            "result": 516,
+            "reason": "missing_world"
+        }));
+    }
     propagate_unsupported_suite_calls(
         &mut diagnostics,
         &json!({
@@ -3405,7 +3419,8 @@ fn structured_worker_report_supplies_bounded_unique_unsupported_suite_calls() {
             "callback_history": [
                 {"sequence": 4, "callback": "iterate", "result": 0, "reason": "none"},
                 {"sequence": 5, "callback": "checkout_output", "result": 4, "reason": "invalid_arguments"}
-            ]
+            ],
+            "callback_first_failures": first_failures
         }),
     );
     let calls = diagnostics["unsupported_suite_calls"].as_array().unwrap();
@@ -3425,6 +3440,10 @@ fn structured_worker_report_supplies_bounded_unique_unsupported_suite_calls() {
     assert!(!diagnostics.to_string().contains("private"));
     assert_eq!(diagnostics["callback_history"].as_array().unwrap().len(), 2);
     assert_eq!(diagnostics["callback_history"][1]["sequence"], 5);
+    let preserved = diagnostics["callback_first_failures"].as_array().unwrap();
+    assert_eq!(preserved.len(), 8);
+    assert_eq!(preserved[0]["sequence"], 0);
+    assert_eq!(preserved[7]["sequence"], 7);
 }
 
 #[test]

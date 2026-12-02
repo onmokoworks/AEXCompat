@@ -1,9 +1,12 @@
 #include "worker_pf_world_transform_runtime.hpp"
 #include "worker_pf_world_transform_selftests.hpp"
 #include "worker_extended_diag.hpp"
+#include "worker_world_registry.hpp"
 #include "worker_world_safety.hpp"
 
+#include <array>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 
 int main() {
@@ -58,6 +61,33 @@ int main() {
   if (!aexcompat::pf_world_transform::verify_copy_foreign_world_gate()) return 6;
   if (!aexcompat::pf_world_transform::verify_transform_world_foreign_operand(false))
     return 9;
+  // Exercise copy pixel_format_mismatch under extended_diag so the mismatch
+  // telemetry line (`extended_diag:world_op_mismatch`) is verified at runtime.
+  {
+    aexcompat::world_safety::EffectWorldStorage src_world{}, dst_world{};
+    std::array<unsigned char, 16> src_pixels{};
+    std::array<unsigned char, 32> dst_pixels{};
+    const auto init_world = [](aexcompat::world_safety::EffectWorldStorage& world,
+                               unsigned char* pixels, int32_t rowbytes, int32_t flags) {
+      world.fill(std::byte{});
+      const int32_t extent[2] = {2, 2};
+      std::memcpy(world.data() + 16, &flags, sizeof(flags));
+      std::memcpy(world.data() + 24, &pixels, sizeof(pixels));
+      std::memcpy(world.data() + 32, &rowbytes, sizeof(rowbytes));
+      std::memcpy(world.data() + 36, extent, sizeof(extent));
+    };
+    init_world(src_world, src_pixels.data(), 8, 0);
+    init_world(dst_world, dst_pixels.data(), 16, 1);
+    aexcompat::world_safety::DispatchWorldFormatScope scope;
+    if (!scope.register_world(src_world.data(),
+                              aexcompat::world_registry::kPixelFormatArgb32) ||
+        !scope.register_world(dst_world.data(),
+                              aexcompat::world_registry::kPixelFormatArgb64))
+      return 12;
+    if (aexcompat::pf_world_transform::copy_world8(
+            nullptr, src_world.data(), dst_world.data(), nullptr, nullptr) != 516)
+      return 13;
+  }
   std::cout << "{\"pf_bad_callback_param\":\"passed\"}\n";
   return 0;
 }

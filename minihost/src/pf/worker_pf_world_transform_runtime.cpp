@@ -648,6 +648,20 @@ int32_t copy_denied(const char* reason) {
   return kPfErrBadCallbackParam;
 }
 
+void log_world_op_mismatch(const char* op, const char* reason,
+                           const DispatchWorldFormat& src,
+                           const DispatchWorldFormat& dst) {
+  if (!aexcompat::l2_detail::extended_diag_enabled()) return;
+  std::cerr << "extended_diag:world_op_mismatch op=" << op
+            << " reason=" << reason
+            << " src_fmt=" << src.pixel_format
+            << " src_w=" << src.width << " src_h=" << src.height
+            << " src_rb=" << src.rowbytes
+            << " dst_fmt=" << dst.pixel_format
+            << " dst_w=" << dst.width << " dst_h=" << dst.height
+            << " dst_rb=" << dst.rowbytes << "\n" << std::flush;
+}
+
 // Deliberately narrower than `world_registry::bytes_per_pixel`: the GPU
 // format (`kPixelFormatGpuBgra128`) maps to 0 here so a GPU-world anchor can
 // never admit a foreign operand - GPU worlds have no CPU pixel base for the
@@ -804,14 +818,18 @@ int32_t __cdecl copy_world8(void*, void* source_world, void* destination_world,
   if (!resolve_operand_worlds(source_world, destination_world, source_info,
                               destination_info))
     return copy_denied("unresolved_world");
-  if (source_info.pixel_format != destination_info.pixel_format)
+  if (source_info.pixel_format != destination_info.pixel_format) {
+    log_world_op_mismatch("copy", "pixel_format_mismatch", source_info, destination_info);
     return copy_denied("pixel_format_mismatch");
+  }
   const int32_t pixel_bytes = dispatch_pixel_format_bytes(source_info.pixel_format);
   if (!pixel_bytes || source_info.width > 4096 || source_info.height > 4096 ||
       destination_info.width > 4096 || destination_info.height > 4096 ||
       source_info.rowbytes < static_cast<int64_t>(source_info.width) * pixel_bytes ||
-      destination_info.rowbytes < static_cast<int64_t>(destination_info.width) * pixel_bytes)
+      destination_info.rowbytes < static_cast<int64_t>(destination_info.width) * pixel_bytes) {
+    log_world_op_mismatch("copy", "world_bounds", source_info, destination_info);
     return copy_denied("world_bounds");
+  }
   auto* source = static_cast<unsigned char*>(source_info.data);
   auto* destination = static_cast<unsigned char*>(destination_info.data);
   // Clipped to both worlds at once rather than refused against either. AE's
@@ -869,14 +887,18 @@ int32_t copy_resampled(void* effect_ref, void* source_world,
   if (!resolve_operand_worlds(source_world, destination_world, src, dst))
     return copy_denied("unresolved_world");
   const int bytes = dispatch_pixel_format_bytes(src.pixel_format);
-  if (!bytes || src.pixel_format != dst.pixel_format)
+  if (!bytes || src.pixel_format != dst.pixel_format) {
+    log_world_op_mismatch("copy", "pixel_format_mismatch", src, dst);
     return copy_denied("pixel_format_mismatch");
+  }
   if (src.width <= 0 || src.height <= 0 || dst.width <= 0 || dst.height <= 0 ||
       src.width > 4096 || src.height > 4096 || dst.width > 4096 ||
       dst.height > 4096 ||
       src.rowbytes < static_cast<int64_t>(src.width) * bytes ||
-      dst.rowbytes < static_cast<int64_t>(dst.width) * bytes)
+      dst.rowbytes < static_cast<int64_t>(dst.width) * bytes) {
+    log_world_op_mismatch("copy", "world_bounds", src, dst);
     return copy_denied("world_bounds");
+  }
   LegacyRect sr{}, dr{};
   // Retain the established clipped-overlap contract for out-of-world
   // rectangles.
@@ -1304,22 +1326,35 @@ int32_t __cdecl transform_world(void* effect_ref, int32_t quality, uint32_t mode
     diag_operand_world("transform_world_destination", destination_world);
     return answer;
   }
-  if (source_info.pixel_format != destination_info.pixel_format)
+  if (source_info.pixel_format != destination_info.pixel_format) {
+    log_world_op_mismatch("transform_world", "pixel_format_mismatch",
+                          source_info, destination_info);
     return transform_world_denied("pixel_format_mismatch");
+  }
   const int32_t pixel_bytes = source_info.pixel_format == kPixelFormatArgb32 ? 4 :
       (source_info.pixel_format == kPixelFormatArgb64 ? 8 :
        (source_info.pixel_format == kPixelFormatArgb128 ? 16 : 0));
-  if (!pixel_bytes) return transform_world_denied("pixel_format_unknown");
+  if (!pixel_bytes) {
+    log_world_op_mismatch("transform_world", "pixel_format_unknown",
+                          source_info, destination_info);
+    return transform_world_denied("pixel_format_unknown");
+  }
   // ARGB8 consumes only opacity8. Some plug-ins leave the adjacent deep-color
   // field uninitialized, so validate opacity16 only on paths that read it.
   if (pixel_bytes != 4 && opacity16 > 32768)
     return transform_world_denied("opacity16_range", opacity16);
   if (source_info.width > 4096 || source_info.height > 4096 ||
-      destination_info.width > 4096 || destination_info.height > 4096)
+      destination_info.width > 4096 || destination_info.height > 4096) {
+    log_world_op_mismatch("transform_world", "extent_over_4096",
+                          source_info, destination_info);
     return transform_world_denied("extent_over_4096");
+  }
   if (source_info.rowbytes < static_cast<int64_t>(source_info.width) * pixel_bytes ||
-      destination_info.rowbytes < static_cast<int64_t>(destination_info.width) * pixel_bytes)
+      destination_info.rowbytes < static_cast<int64_t>(destination_info.width) * pixel_bytes) {
+    log_world_op_mismatch("transform_world", "rowbytes_underrun",
+                          source_info, destination_info);
     return transform_world_denied("rowbytes_underrun");
+  }
   const double determinant = matrix[0] * (matrix[4] * matrix[8] - matrix[5] * matrix[7]) -
       matrix[1] * (matrix[3] * matrix[8] - matrix[5] * matrix[6]) +
       matrix[2] * (matrix[3] * matrix[7] - matrix[4] * matrix[6]);
@@ -1586,15 +1621,24 @@ int32_t transfer_rect_registered(int32_t quality, uint32_t mode_flags, int32_t f
     return transfer_rect_denied("source_world_unresolved");
   if (!resolve_dispatch_world_format(destination_world, destination_info))
     return transfer_rect_denied("destination_world_unresolved");
-  if (source_info.pixel_format != PixelFormat || destination_info.pixel_format != PixelFormat)
+  if (source_info.pixel_format != PixelFormat || destination_info.pixel_format != PixelFormat) {
+    log_world_op_mismatch("transfer_rect", "pixel_format_mismatch",
+                          source_info, destination_info);
     return transfer_rect_denied("pixel_format_mismatch");
+  }
   if (source_info.width > 4096 || source_info.height > 4096 ||
-      destination_info.width > 4096 || destination_info.height > 4096)
+      destination_info.width > 4096 || destination_info.height > 4096) {
+    log_world_op_mismatch("transfer_rect", "extent_over_4096",
+                          source_info, destination_info);
     return transfer_rect_denied("extent_over_4096");
+  }
   if (source_info.rowbytes < static_cast<int64_t>(source_info.width) * sizeof(Channel) * 4 ||
       destination_info.rowbytes <
-          static_cast<int64_t>(destination_info.width) * sizeof(Channel) * 4)
+          static_cast<int64_t>(destination_info.width) * sizeof(Channel) * 4) {
+    log_world_op_mismatch("transfer_rect", "rowbytes_underrun",
+                          source_info, destination_info);
     return transfer_rect_denied("rowbytes_underrun");
+  }
   // A source rect outside the source world is clipped, not refused (issue
   // #1041): Lightning's randomly-placed bolt rect leaves the frame on some
   // runs, and the refusal turned exactly those runs into frame_error:516 -
@@ -1784,8 +1828,11 @@ int32_t __cdecl transfer_rect(void* effect_ref, int32_t quality, uint32_t mode_f
     return transfer_rect_denied("source_world_unresolved");
   if (!resolve_dispatch_world_format(destination_world, destination_info))
     return transfer_rect_denied("destination_world_unresolved");
-  if (source_info.pixel_format != destination_info.pixel_format)
+  if (source_info.pixel_format != destination_info.pixel_format) {
+    log_world_op_mismatch("transfer_rect", "pixel_format_mismatch",
+                          source_info, destination_info);
     return transfer_rect_denied("pixel_format_mismatch");
+  }
   if (source_info.pixel_format == kPixelFormatArgb32)
     return transfer_rect_registered<uint8_t, kPixelFormatArgb32>(quality, mode_flags, field,
         source_rect, source_world, transfer_mode, random_seed, opacity, rgb_only, opacity16,
