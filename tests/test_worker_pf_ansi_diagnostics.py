@@ -39,4 +39,5 @@ def test_pf_ansi_callbacks_report_clamps_without_polluting_history():
         }
     }
     assert report["callback_history"] == []
+    assert report["callback_first_failures"] == []
     assert "extended_diag:ansi -> 4 (clamped)" in completed.stderr

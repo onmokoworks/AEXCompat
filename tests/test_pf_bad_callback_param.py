@@ -42,3 +42,9 @@ def test_world_transform_distinguishes_bad_arguments_from_allocation_failure(tmp
     )
     assert completed.returncode == 0, completed.stderr
     assert json.loads(completed.stdout) == {"pf_bad_callback_param": "passed"}
+    assert (
+        "extended_diag:world_op_mismatch op=copy reason=pixel_format_mismatch "
+        "src_fmt=1650946657 src_w=2 src_h=2 src_rb=8 "
+        "dst_fmt=909206881 dst_w=2 dst_h=2 dst_rb=16"
+        in completed.stderr
+    )

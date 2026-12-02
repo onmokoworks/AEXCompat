@@ -112,13 +112,19 @@ struct HistoryEntry {
 };
 
 inline constexpr std::size_t HISTORY_CAPACITY = 32;
+inline constexpr std::size_t FIRST_FAILURES_CAPACITY = 8;
 inline std::array<HistoryEntry, HISTORY_CAPACITY>& history_entries() {
   static std::array<HistoryEntry, HISTORY_CAPACITY> value{};
+  return value;
+}
+inline std::array<HistoryEntry, FIRST_FAILURES_CAPACITY>& first_failure_entries() {
+  static std::array<HistoryEntry, FIRST_FAILURES_CAPACITY> value{};
   return value;
 }
 inline std::mutex& history_mutex() { static std::mutex value; return value; }
 inline uint64_t& history_next_sequence() { static uint64_t value{}; return value; }
 inline std::size_t& history_count() { static std::size_t value{}; return value; }
+inline std::size_t& first_failure_count() { static std::size_t value{}; return value; }
 
 inline std::array<Entry, static_cast<std::size_t>(Callback::Count)>& entries() {
   static std::array<Entry, static_cast<std::size_t>(Callback::Count)> value{};
@@ -135,8 +141,10 @@ inline void reset() noexcept {
   }
   std::lock_guard<std::mutex> lock(history_mutex());
   history_entries() = {};
+  first_failure_entries() = {};
   history_next_sequence() = 0;
   history_count() = 0;
+  first_failure_count() = 0;
 }
 
 inline void increment_saturating(std::atomic<uint32_t>& value) noexcept {
@@ -166,11 +174,22 @@ inline int32_t record(Callback callback, int32_t result, Reason reason = Reason:
   {
     std::lock_guard<std::mutex> lock(history_mutex());
     const uint64_t sequence = history_next_sequence()++;
-    history_entries()[sequence % HISTORY_CAPACITY] =
-        {sequence, callback, result, reason};
+    const HistoryEntry entry{sequence, callback, result, reason};
+    history_entries()[sequence % HISTORY_CAPACITY] = entry;
     if (history_count() < HISTORY_CAPACITY) ++history_count();
+    if (result != 0 && first_failure_count() < FIRST_FAILURES_CAPACITY) {
+      first_failure_entries()[first_failure_count()++] = entry;
+    }
   }
   return result;
+}
+
+inline void append_history_entry_json(std::ostringstream& out,
+                                      const HistoryEntry& entry) {
+  out << "{\"sequence\":" << entry.sequence << ",\"callback\":\""
+      << CALLBACK_NAMES[static_cast<std::size_t>(entry.callback)]
+      << "\",\"result\":" << entry.result << ",\"reason\":\""
+      << REASON_NAMES[static_cast<std::size_t>(entry.reason)] << "\"}";
 }
 
 inline std::string history_json() {
@@ -181,11 +200,20 @@ inline std::string history_json() {
   const uint64_t first = next - history_count();
   for (uint64_t sequence = first; sequence < next; ++sequence) {
     if (sequence != first) out << ',';
-    const auto& entry = history_entries()[sequence % HISTORY_CAPACITY];
-    out << "{\"sequence\":" << entry.sequence << ",\"callback\":\""
-        << CALLBACK_NAMES[static_cast<std::size_t>(entry.callback)]
-        << "\",\"result\":" << entry.result << ",\"reason\":\""
-        << REASON_NAMES[static_cast<std::size_t>(entry.reason)] << "\"}";
+    append_history_entry_json(out, history_entries()[sequence % HISTORY_CAPACITY]);
+  }
+  out << ']';
+  return out.str();
+}
+
+inline std::string first_failures_json() {
+  std::lock_guard<std::mutex> lock(history_mutex());
+  std::ostringstream out;
+  out << '[';
+  const std::size_t count = first_failure_count();
+  for (std::size_t index = 0; index < count; ++index) {
+    if (index != 0) out << ',';
+    append_history_entry_json(out, first_failure_entries()[index]);
   }
   out << ']';
   return out.str();
@@ -222,7 +250,8 @@ inline std::string snapshot_json() {
 
 inline std::string report_field_json() {
   return ",\"callback_diagnostics\":" + snapshot_json() +
-      ",\"callback_history\":" + history_json();
+      ",\"callback_history\":" + history_json() +
+      ",\"callback_first_failures\":" + first_failures_json();
 }
 
 }  // namespace aexcompat::callback_diagnostics

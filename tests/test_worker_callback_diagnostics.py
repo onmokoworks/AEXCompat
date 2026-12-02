@@ -47,8 +47,16 @@ def test_smartfx_callback_results_and_denial_reasons_are_reportable_on_mac(tmp_p
     report = json.loads(completed.stdout)
     diagnostics = report["callback_diagnostics"]
     history = report["callback_history"]
+    first_failures = report["callback_first_failures"]
     assert len(history) == 4
     assert [entry["sequence"] for entry in history] == [0, 1, 2, 3]
+    assert [entry["sequence"] for entry in first_failures] == [1, 2, 3]
+    assert first_failures[0] == {
+        "sequence": 1,
+        "callback": "checkout_output",
+        "result": 4,
+        "reason": "invalid_arguments",
+    }
     assert history[-1] == {
         "sequence": 3,
         "callback": "pre_checkout_layer",
