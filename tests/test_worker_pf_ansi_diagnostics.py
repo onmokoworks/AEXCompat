@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from _native_selftest import ROOT, locate_optional
+from _native_selftest import ROOT, command_optional
 
 
 NAME = "worker_pf_ansi_diagnostics_selftest.exe"
@@ -13,14 +13,16 @@ NAME = "worker_pf_ansi_diagnostics_selftest.exe"
 def test_pf_ansi_callbacks_report_clamps_without_polluting_history():
     if os.name != "nt":
         pytest.skip("the PF ANSI runtime uses the Windows CRT")
-    executable = locate_optional(NAME)
-    if executable is None:
+    argv = command_optional(NAME)
+    if argv is None:
         if os.environ.get("CI"):
-            raise AssertionError(f"CI minihost build did not produce {NAME}")
-        pytest.skip(f"build {NAME} in target/minihost-build")
+            raise AssertionError(
+                f"CI minihost build did not produce {NAME} or aex_native_selftests.exe"
+            )
+        pytest.skip(f"build {NAME} (or aex_native_selftests.exe) in target/minihost-build")
 
     completed = subprocess.run(
-        [str(executable)],
+        argv,
         cwd=ROOT,
         check=True,
         capture_output=True,

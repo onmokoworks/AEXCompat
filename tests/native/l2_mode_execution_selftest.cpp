@@ -41,7 +41,12 @@ aexcompat::l2mode::Request request(State& state,
 }
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   wchar_t program[] = L"worker";
   wchar_t command[] = L"--l2-params-inspect-cleanup-contained-v1";
   wchar_t plugin[] = L"fixture.aex";

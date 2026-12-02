@@ -49,7 +49,12 @@ int32_t invoke(boot::EffectEntry, int32_t selector, void* input, void* output,
 int32_t discovered_parameter_count() { return 0; }
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   boot::State state{};
   boot::Request request{};
   request.rendering_worker = true;

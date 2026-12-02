@@ -357,7 +357,12 @@ bool fixed_slider_omitted_matches_explicit_full_range() {
 }
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   if (!fixed_slider_omitted_matches_explicit_full_range()) return 75;
   // PF_PROGRESS is an abort poll, not a validated ratio: AE-shipped effects
   // report current=-1 (PW, issue #1079), total=0 (Write-on, issue #1055), and

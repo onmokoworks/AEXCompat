@@ -8,7 +8,12 @@ namespace {
 int32_t __cdecl idle_hook(void*, void*, int32_t*) { return 0; }
 }
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   using namespace aexcompat::l2_detail;
 
   const auto* aegp_suite = aegp_register_suite_for_mode(true);

@@ -105,7 +105,12 @@ struct HeldScope {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   FakeWorld registered;
   registered.describe(g_pixels_a, 1024, 256, 144);
   // What PSL_Adjustments' worker thread actually holds: a struct of its own

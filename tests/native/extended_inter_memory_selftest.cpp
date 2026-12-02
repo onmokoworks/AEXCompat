@@ -3,7 +3,12 @@
 #include <cstdint>
 #include <cstdio>
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   using aexcompat::extended_inter::allocate;
   using aexcompat::extended_inter::release;
 

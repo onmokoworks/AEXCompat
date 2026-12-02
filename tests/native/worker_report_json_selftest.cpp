@@ -283,7 +283,12 @@ bool run_json_writer_tests() {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   aexcompat::worker_report::L2ReportContext report;
   report.status = "parameters_inspected";
   aexcompat::worker_report::ParameterSnapshot parameter;

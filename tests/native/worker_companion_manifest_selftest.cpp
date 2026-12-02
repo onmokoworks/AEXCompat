@@ -33,7 +33,12 @@ void write(const std::filesystem::path& path, const std::string& text) {
 }
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   using namespace aexcompat::worker_runtime::companions;
   const auto root = temp_root();
   const auto companion = root / L"provider.aex";

@@ -16,7 +16,12 @@ HMODULE fake_module(std::uintptr_t value) {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   aexcompat::aex_strings::StringTable inherited_table;
   aexcompat::aex_strings::StringTable previous_tables[2];
   const HMODULE inherited_module = fake_module(0x1000);

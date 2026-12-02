@@ -701,7 +701,12 @@ bool verify_extended_allocation_timeline_diagnostics() {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   using namespace aexcompat::worker_runtime;
   configure_selector_dispatch_audit(&capture_audit, &audit_passed);
   auto& selector_telemetry = selector_dispatch_telemetry();

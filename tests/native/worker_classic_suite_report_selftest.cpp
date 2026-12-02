@@ -41,7 +41,12 @@ std::size_t occurrences(const std::string& value, const std::string& needle) {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   // #1182: a suite release with no matching acquire is contained by the registry
   // as a no-op (it returns rejection and touches no host state), so it is a
   // benign warning, not a session-failing fault. This pins that contract: the

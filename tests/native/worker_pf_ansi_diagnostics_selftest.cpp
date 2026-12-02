@@ -4,7 +4,12 @@
 #include <iostream>
 #include <limits>
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   using namespace aexcompat::pf_ansi;
   aexcompat::callback_diagnostics::reset();
 

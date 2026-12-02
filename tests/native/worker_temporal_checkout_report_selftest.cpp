@@ -4,7 +4,12 @@
 #include <sstream>
 #include <string>
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   aexcompat::worker_render_report::SmartReport::Head head{};
   head.temporal_checkout_counters =
       aexcompat::worker_render_report::make_temporal_checkout_counters(

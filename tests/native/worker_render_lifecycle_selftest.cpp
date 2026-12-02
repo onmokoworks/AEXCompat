@@ -705,7 +705,12 @@ void checkpoint_capture_keeps_the_live_world_stride_and_bounds() {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   // Primary world construction: independent pixel expectations plus the full
   // strided allocation detect wrong row starts, shortened copies, padding
   // writes and channel/depth changes. The legacy deep gradient's unused bytes

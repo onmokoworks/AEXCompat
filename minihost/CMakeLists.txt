@@ -555,28 +555,57 @@ function(aexcompat_add_native_selftest target_name source_file)
   endif()
 endfunction()
 
-aexcompat_add_native_selftest(worker_report_json_selftest
+set(AEXCOMPAT_BUNDLED_SELFTEST_SOURCES)
+
+function(aexcompat_add_bundled_selftest suite_name source_file)
+  cmake_parse_arguments(PARSE_ARGV 2 ARG
+    "UNDEBUG;NO_WIN32_DEFS"
+    ""
+    "")
+  if(ARG_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR
+      "aexcompat_add_bundled_selftest(${suite_name}): unexpected arguments: ${ARG_UNPARSED_ARGUMENTS}")
+  endif()
+  if(ARG_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR
+      "aexcompat_add_bundled_selftest(${suite_name}): keywords missing values: ${ARG_KEYWORDS_MISSING_VALUES}")
+  endif()
+  set(_defs "AEXCOMPAT_SELFTEST_ENTRY=selftest_${suite_name}")
+  if(NOT ARG_NO_WIN32_DEFS)
+    list(APPEND _defs UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+  endif()
+  set_source_files_properties("${source_file}" PROPERTIES
+    COMPILE_DEFINITIONS "${_defs}")
+  if(ARG_UNDEBUG)
+    set_source_files_properties("${source_file}" PROPERTIES
+      COMPILE_OPTIONS "/UNDEBUG")
+  endif()
+  list(APPEND AEXCOMPAT_BUNDLED_SELFTEST_SOURCES "${source_file}")
+  set(AEXCOMPAT_BUNDLED_SELFTEST_SOURCES "${AEXCOMPAT_BUNDLED_SELFTEST_SOURCES}" PARENT_SCOPE)
+endfunction()
+
+aexcompat_add_bundled_selftest(worker_report_json_selftest
   ../tests/native/worker_report_json_selftest.cpp
   NO_WIN32_DEFS)
 
-aexcompat_add_native_selftest(l2_mode_execution_selftest
+aexcompat_add_bundled_selftest(l2_mode_execution_selftest
   ../tests/native/l2_mode_execution_selftest.cpp
   NO_WIN32_DEFS UNDEBUG)
 
-aexcompat_add_native_selftest(worker_temporal_checkout_report_selftest
+aexcompat_add_bundled_selftest(worker_temporal_checkout_report_selftest
   ../tests/native/worker_temporal_checkout_report_selftest.cpp
-  NO_CORE_LIB NO_WIN32_DEFS)
+  NO_WIN32_DEFS)
 
-aexcompat_add_native_selftest(worker_pf_ansi_diagnostics_selftest
+aexcompat_add_bundled_selftest(worker_pf_ansi_diagnostics_selftest
   ../tests/native/worker_pf_ansi_diagnostics_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_classic_suite_report_selftest
+aexcompat_add_bundled_selftest(worker_classic_suite_report_selftest
   ../tests/native/worker_classic_suite_report_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_cluster_effect_state_selftest
+aexcompat_add_bundled_selftest(worker_cluster_effect_state_selftest
   ../tests/native/worker_cluster_effect_state_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_suite_registry_selftest
+aexcompat_add_bundled_selftest(worker_suite_registry_selftest
   ../tests/native/worker_suite_registry_selftest.cpp)
 
 aexcompat_add_native_selftest(worker_aegp_compute_cache_selftest
@@ -606,7 +635,7 @@ aexcompat_add_native_selftest(worker_session_contained_exit_selftest
   ../tests/native/worker_session_contained_exit_selftest.cpp
   UNDEBUG)
 
-aexcompat_add_native_selftest(worker_aegp_scene_model_selftest
+aexcompat_add_bundled_selftest(worker_aegp_scene_model_selftest
   ../tests/native/worker_aegp_scene_model_selftest.cpp
   UNDEBUG)
 
@@ -614,13 +643,13 @@ aexcompat_add_native_selftest(worker_aegp_entry_guard_selftest
   ../tests/native/worker_aegp_entry_guard_selftest.cpp
   UNDEBUG)
 
-aexcompat_add_native_selftest(aex_string_table_selftest
+aexcompat_add_bundled_selftest(aex_string_table_selftest
   ../tests/native/aex_string_table_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_active_plugin_context_selftest
+aexcompat_add_bundled_selftest(worker_active_plugin_context_selftest
   ../tests/native/worker_active_plugin_context_selftest.cpp)
 
-aexcompat_add_native_selftest(extended_inter_memory_selftest
+aexcompat_add_bundled_selftest(extended_inter_memory_selftest
   ../tests/native/extended_inter_memory_selftest.cpp
   NO_WIN32_DEFS)
 
@@ -630,10 +659,10 @@ aexcompat_add_native_selftest(worker_param_checkout_time_selftest
 aexcompat_add_native_selftest(worker_pf_sampling_wiring_selftest
   ../tests/native/worker_pf_sampling_wiring_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_cross_thread_dispatch_world_selftest
+aexcompat_add_bundled_selftest(worker_cross_thread_dispatch_world_selftest
   ../tests/native/worker_cross_thread_dispatch_world_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_pf_bad_callback_param_selftest
+aexcompat_add_bundled_selftest(worker_pf_bad_callback_param_selftest
   ../tests/native/worker_pf_bad_callback_param_selftest.cpp)
 
 aexcompat_add_native_selftest(worker_aegp_pf_matte_selftest
@@ -645,51 +674,47 @@ aexcompat_add_native_selftest(worker_legacy_new_world_flags_selftest
 aexcompat_add_native_selftest(worker_world_reclamation_selftest
   ../tests/native/worker_world_reclamation_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_classic_execution_selftest
+aexcompat_add_bundled_selftest(worker_classic_execution_selftest
   ../tests/native/worker_classic_execution_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_output_coverage_selftest
-  ../tests/native/worker_output_coverage_selftest.cpp
-  NO_CORE_LIB)
+aexcompat_add_bundled_selftest(worker_output_coverage_selftest
+  ../tests/native/worker_output_coverage_selftest.cpp)
 
-aexcompat_add_native_selftest(host_audio_runtime_selftest
+aexcompat_add_bundled_selftest(host_audio_runtime_selftest
   ../tests/native/host_audio_runtime_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_effect_bootstrap_timing_selftest
+aexcompat_add_bundled_selftest(worker_effect_bootstrap_timing_selftest
   ../tests/native/worker_effect_bootstrap_timing_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_render_lifecycle_selftest
+aexcompat_add_bundled_selftest(worker_render_lifecycle_selftest
   ../tests/native/worker_render_lifecycle_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_classic_runtime_selftest
+aexcompat_add_bundled_selftest(worker_classic_runtime_selftest
   ../tests/native/worker_classic_runtime_selftest.cpp)
 
 aexcompat_add_native_selftest(worker_handle_runtime_selftest
   ../tests/native/worker_handle_runtime_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_openmp_policy_selftest
+aexcompat_add_bundled_selftest(worker_openmp_policy_selftest
   ../tests/native/worker_openmp_policy_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_legacy_support_init_selftest
-  ../tests/native/worker_legacy_support_init_selftest.cpp
-  NO_CORE_LIB)
+aexcompat_add_bundled_selftest(worker_legacy_support_init_selftest
+  ../tests/native/worker_legacy_support_init_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_dvacore_main_thread_selftest
+aexcompat_add_bundled_selftest(worker_dvacore_main_thread_selftest
   ../tests/native/worker_dvacore_main_thread_selftest.cpp
-  NO_CORE_LIB NO_WIN32_DEFS)
+  NO_WIN32_DEFS)
 
-aexcompat_add_native_selftest(worker_bee_bib_installer_selftest
-  ../tests/native/worker_bee_bib_installer_selftest.cpp
-  NO_CORE_LIB)
+aexcompat_add_bundled_selftest(worker_bee_bib_installer_selftest
+  ../tests/native/worker_bee_bib_installer_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_sweetpea_bootstrap_selftest
-  ../tests/native/worker_sweetpea_bootstrap_selftest.cpp
-  NO_CORE_LIB)
+aexcompat_add_bundled_selftest(worker_sweetpea_bootstrap_selftest
+  ../tests/native/worker_sweetpea_bootstrap_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_aegp_init_runtime_selftest
+aexcompat_add_bundled_selftest(worker_aegp_init_runtime_selftest
   ../tests/native/worker_aegp_init_runtime_selftest.cpp)
 
-aexcompat_add_native_selftest(worker_aegp_register_suite_selftest
+aexcompat_add_bundled_selftest(worker_aegp_register_suite_selftest
   ../tests/native/worker_aegp_register_suite_selftest.cpp
   UNDEBUG)
 
@@ -713,9 +738,16 @@ aexcompat_add_native_selftest(worker_dynamic_suite_registry_selftest
   INCLUDE_DIRS ../tests/native
   DEPENDS worker_dynamic_suite_companion_fixture worker_dynamic_suite_consumer_fixture)
 
-aexcompat_add_native_selftest(worker_companion_manifest_selftest
+aexcompat_add_bundled_selftest(worker_companion_manifest_selftest
   ../tests/native/worker_companion_manifest_selftest.cpp
   UNDEBUG)
+
+add_executable(aex_native_selftests
+  ../tests/native/aex_native_selftests_main.cpp
+  ${AEXCOMPAT_BUNDLED_SELFTEST_SOURCES})
+target_compile_features(aex_native_selftests PRIVATE cxx_std_17)
+target_include_directories(aex_native_selftests PRIVATE ${AEXCOMPAT_MINIHOST_INCLUDE_DIRS})
+target_link_libraries(aex_native_selftests PRIVATE aex_worker_runtime_core_lib)
 
 aexcompat_add_native_selftest(worker_cluster_manifest_path_probe
   ../tests/native/worker_cluster_manifest_path_probe.cpp)

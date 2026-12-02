@@ -2,15 +2,16 @@
 
 import subprocess
 
-from _native_selftest import ROOT, locate
+from _native_selftest import ROOT, command
 
 
 def test_aegp_register_suite_native_selftest():
-    selftest = locate(
-        "worker_aegp_register_suite_selftest.exe", "AEXCOMPAT_REGISTER_SUITE_SELFTEST"
+    argv = command(
+        "worker_aegp_register_suite_selftest.exe",
+        override_variable="AEXCOMPAT_REGISTER_SUITE_SELFTEST",
     )
     completed = subprocess.run(
-        [str(selftest)],
+        argv,
         cwd=ROOT,
         text=True,
         capture_output=True,

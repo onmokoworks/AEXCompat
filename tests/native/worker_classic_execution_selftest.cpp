@@ -284,7 +284,12 @@ void a_failing_close_ui_never_overwrites_an_existing_error() {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   a_refused_setup_reaches_the_caller();
   a_clean_setup_still_runs_every_step();
   a_failing_pre_render_hook_is_still_minus_five();

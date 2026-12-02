@@ -96,7 +96,12 @@ void expect_true(const char* label, bool condition) {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   // The build this was read from. `Site` names both offsets and carries the
   // identity the trace records.
   {

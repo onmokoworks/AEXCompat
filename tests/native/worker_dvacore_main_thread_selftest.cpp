@@ -5,7 +5,12 @@
 using aexcompat::worker_runtime::dvacore_main_thread::Action;
 using aexcompat::worker_runtime::dvacore_main_thread::decide;
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   const bool unregistered = decide(0, 41) == Action::Register;
   const bool already_main = decide(41, 41) == Action::AlreadyMain;
   const bool other_main = decide(42, 41) == Action::OtherMain;
