@@ -349,7 +349,7 @@ fn rendered_frame_depth_provenance_distinguishes_fallback_and_rejects_malformed_
         "planned_dispatch_pixel_bytes": 4, "dispatch_pixel_bytes": 4
     }))
     .unwrap();
-    let fallback = output.depth_provenance(8).unwrap().unwrap();
+    let fallback = output.depth_provenance(8, false).unwrap().unwrap();
     assert!(!fallback.advertised_depth_supported);
     assert_eq!(fallback.planned_dispatch_pixel_bytes, Some(4));
     assert_eq!(fallback.dispatch_pixel_bytes, Some(4));
@@ -357,23 +357,119 @@ fn rendered_frame_depth_provenance_distinguishes_fallback_and_rejects_malformed_
     output.dispatch_pixel_bytes = Some(16);
     assert_eq!(
         output
-            .depth_provenance(8)
+            .depth_provenance(8, false)
             .unwrap()
             .unwrap()
             .dispatch_pixel_bytes,
         Some(16)
     );
     output.dispatch_pixel_bytes = Some(12);
-    assert!(output.depth_provenance(8).is_err());
+    assert!(output.depth_provenance(8, false).is_err());
     output.dispatch_pixel_bytes = None;
-    assert!(output.depth_provenance(8).is_err());
+    assert!(output.depth_provenance(8, false).is_err());
     output.dispatch_pixel_bytes = Some(4);
     output.advertised_depth_supported = Some(true);
-    assert!(output.depth_provenance(8).is_err());
+    assert!(output.depth_provenance(8, false).is_err());
     output.advertised_depth_supported = Some(false);
     output.planned_dispatch_pixel_bytes = Some(8);
     output.dispatch_pixel_bytes = Some(8);
-    assert!(output.depth_provenance(8).is_err());
+    assert!(output.depth_provenance(8, false).is_err());
+}
+
+#[test]
+fn rendered_frame_depth_provenance_narrows_smart_float_on_classic_path() {
+    const DEEP: u32 = 1 << 25;
+    const SMART: u32 = 1 << 10;
+    const FLOAT: u32 = 1 << 12;
+
+    let make = |flags: u32,
+                flags2: u32,
+                requested: u32,
+                planned: u32,
+                advertised_supported: bool|
+     -> FrameDoneOutput {
+        let format = match requested {
+            4 => "argb8",
+            8 => "argb16",
+            _ => "argb32f",
+        };
+        serde_json::from_value(serde_json::json!({
+            "width": 1, "height": 1, "rowbytes": requested, "pixel_format": format,
+            "packed_bytes": requested, "guards_intact": true,
+            "advertised_out_flags": flags, "advertised_out_flags2": flags2,
+            "advertised_depth_supported": advertised_supported,
+            "planned_dispatch_pixel_bytes": planned, "dispatch_pixel_bytes": planned
+        }))
+        .unwrap()
+    };
+
+    // SmartFX plug-in (DEEP + SMART + FLOAT) on classic argb32f narrows to 16-bit (#1840),
+    // while smart argb32f dispatches at native float32.
+    let classic32_deep = make(DEEP, SMART | FLOAT, 16, 8, false);
+    assert_eq!(
+        classic32_deep
+            .depth_provenance(16, false)
+            .unwrap()
+            .unwrap()
+            .planned_dispatch_pixel_bytes,
+        Some(8)
+    );
+    assert!(classic32_deep.depth_provenance(16, true).is_err());
+
+    let smart32_deep = make(DEEP, SMART | FLOAT, 16, 16, true);
+    assert_eq!(
+        smart32_deep
+            .depth_provenance(16, true)
+            .unwrap()
+            .unwrap()
+            .planned_dispatch_pixel_bytes,
+        Some(16)
+    );
+    assert!(smart32_deep.depth_provenance(16, false).is_err());
+
+    // SmartFX float-only plug-in (SMART + FLOAT, no DEEP) on classic argb32f / argb16
+    // narrows to 8-bit, while smart argb16 promotes to float32.
+    let classic32_float_only = make(0, SMART | FLOAT, 16, 4, false);
+    assert_eq!(
+        classic32_float_only
+            .depth_provenance(16, false)
+            .unwrap()
+            .unwrap()
+            .planned_dispatch_pixel_bytes,
+        Some(4)
+    );
+    let classic16_float_only = make(0, SMART | FLOAT, 8, 4, false);
+    assert_eq!(
+        classic16_float_only
+            .depth_provenance(8, false)
+            .unwrap()
+            .unwrap()
+            .planned_dispatch_pixel_bytes,
+        Some(4)
+    );
+    assert!(classic16_float_only.depth_provenance(8, true).is_err());
+
+    let smart16_float_only = make(0, SMART | FLOAT, 8, 16, false);
+    assert_eq!(
+        smart16_float_only
+            .depth_provenance(8, true)
+            .unwrap()
+            .unwrap()
+            .planned_dispatch_pixel_bytes,
+        Some(16)
+    );
+    assert!(smart16_float_only.depth_provenance(8, false).is_err());
+
+    // Classic-only probe (FLOAT without SMART) keeps dispatching at float32 on classic.
+    let classic_probe_float = make(0, FLOAT, 16, 16, true);
+    assert_eq!(
+        classic_probe_float
+            .depth_provenance(16, false)
+            .unwrap()
+            .unwrap()
+            .planned_dispatch_pixel_bytes,
+        Some(16)
+    );
 }
 
 #[test]

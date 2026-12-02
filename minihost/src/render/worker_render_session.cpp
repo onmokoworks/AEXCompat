@@ -618,7 +618,7 @@ void run_session_frame_loop(
   // about the effect is not what the host hands it its worlds in. Re-read only
   // where the plug-in identity itself changes: a cluster swap.
   int32_t dispatch_bytes = worker_runtime::effect_bootstrap::dispatch_pixel_bytes(
-      pixel_bytes, advertised_out_flags, advertised_out_flags2);
+      pixel_bytes, advertised_out_flags, advertised_out_flags2, require_smart);
   uint32_t current_advertised_out_flags = advertised_out_flags;
   uint32_t current_advertised_out_flags2 = advertised_out_flags2;
   outcome.dispatch_pixel_bytes = dispatch_bytes;
@@ -920,7 +920,8 @@ void run_session_frame_loop(
         current_advertised_out_flags = swap.advertised_out_flags;
         current_advertised_out_flags2 = swap.advertised_out_flags2;
         dispatch_bytes = worker_runtime::effect_bootstrap::dispatch_pixel_bytes(
-            pixel_bytes, swap.advertised_out_flags, swap.advertised_out_flags2);
+            pixel_bytes, swap.advertised_out_flags, swap.advertised_out_flags2,
+            require_smart);
         outcome.dispatch_pixel_bytes = dispatch_bytes;
       }
       // Re-apply the session-static in_data fields the re-bootstrap cleared.

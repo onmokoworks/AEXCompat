@@ -82,6 +82,7 @@ impl FrameDoneOutput {
     pub(super) fn depth_provenance(
         &self,
         requested_pixel_bytes: u32,
+        smart_render: bool,
     ) -> Result<Option<FrameDepthProvenance>, &'static str> {
         let supplied = self.advertised_out_flags.is_some()
             || self.advertised_out_flags2.is_some()
@@ -105,7 +106,8 @@ impl FrameDoneOutput {
         };
         let valid_depth = |depth: u32| matches!(depth, 4 | 8 | 16);
         let deep = advertised_out_flags & (1 << 25) != 0;
-        let floating = advertised_out_flags2 & (1 << 12) != 0;
+        let supports_smart = advertised_out_flags2 & (1 << 10) != 0;
+        let floating = advertised_out_flags2 & (1 << 12) != 0 && (smart_render || !supports_smart);
         let expected_plan = match requested_pixel_bytes {
             16 => {
                 if floating {
