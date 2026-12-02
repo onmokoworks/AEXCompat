@@ -1513,55 +1513,62 @@ pub(super) fn propagate_unsupported_suite_calls(diagnostics: &mut Value, worker_
     }
     diagnostics["unsupported_suite_calls"] = Value::Array(calls);
     diagnostics["unsupported_suite_calls_truncated"] = Value::Bool(truncated);
-    let parse_callback_entries =
-        |key: &str, max_entries: usize, take_from_tail: bool, require_nonzero_result: bool| -> Vec<Value> {
-            let parse_one = |entry: &Value| -> Option<Value> {
-                let sequence = entry.get("sequence")?.as_u64()?;
-                let callback = entry.get("callback")?.as_str()?;
-                let result = entry.get("result")?.as_i64()?;
-                let reason = entry.get("reason")?.as_str()?;
-                if callback.len() > 64
-                    || reason.len() > 64
-                    || result < i32::MIN as i64
-                    || result > i32::MAX as i64
-                    || (require_nonzero_result && result == 0)
-                {
-                    return None;
-                }
-                Some(json!({
-                    "sequence": sequence,
-                    "callback": callback,
-                    "result": result,
-                    "reason": reason,
-                }))
-            };
-            worker_report
-                .get(key)
-                .and_then(Value::as_array)
-                .map(|entries| {
-                    if take_from_tail {
-                        let mut parsed: Vec<Value> = entries
-                            .iter()
-                            .rev()
-                            .filter_map(parse_one)
-                            .take(max_entries)
-                            .collect();
-                        parsed.reverse();
-                        parsed
-                    } else {
-                        entries
-                            .iter()
-                            .filter_map(parse_one)
-                            .take(max_entries)
-                            .collect()
-                    }
-                })
-                .unwrap_or_default()
+    let parse_callback_entries = |key: &str,
+                                  max_entries: usize,
+                                  take_from_tail: bool,
+                                  require_nonzero_result: bool|
+     -> Vec<Value> {
+        let parse_one = |entry: &Value| -> Option<Value> {
+            let sequence = entry.get("sequence")?.as_u64()?;
+            let callback = entry.get("callback")?.as_str()?;
+            let result = entry.get("result")?.as_i64()?;
+            let reason = entry.get("reason")?.as_str()?;
+            if callback.len() > 64
+                || reason.len() > 64
+                || result < i32::MIN as i64
+                || result > i32::MAX as i64
+                || (require_nonzero_result && result == 0)
+            {
+                return None;
+            }
+            Some(json!({
+                "sequence": sequence,
+                "callback": callback,
+                "result": result,
+                "reason": reason,
+            }))
         };
+        worker_report
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|entries| {
+                if take_from_tail {
+                    let mut parsed: Vec<Value> = entries
+                        .iter()
+                        .rev()
+                        .filter_map(parse_one)
+                        .take(max_entries)
+                        .collect();
+                    parsed.reverse();
+                    parsed
+                } else {
+                    entries
+                        .iter()
+                        .filter_map(parse_one)
+                        .take(max_entries)
+                        .collect()
+                }
+            })
+            .unwrap_or_default()
+    };
     diagnostics["callback_history"] =
         Value::Array(parse_callback_entries("callback_history", 32, true, false));
-    diagnostics["callback_first_failures"] =
-        Value::Array(parse_callback_entries("callback_first_failures", 8, false, true));
+    diagnostics["callback_first_failures"] = Value::Array(parse_callback_entries(
+        "callback_first_failures",
+        8,
+        false,
+        true,
+    ));
 }
 
 fn probe_hex(value: &Value) -> Option<&str> {
