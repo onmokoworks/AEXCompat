@@ -400,6 +400,7 @@ set(AEXCOMPAT_MINIHOST_L2_SOURCES
     src/l2/worker_l2_callback_selftests.cpp
     src/l2/worker_l2_discovery_session.cpp
     src/l2/worker_l2_entrypoint.cpp
+    src/l2/worker_l2_legacy_support_bootstrap.cpp
     src/l2/worker_l2_payload_parsers.cpp
     src/l2/worker_l2_render_abi.cpp
     src/l2/worker_l2_render_runners.cpp
