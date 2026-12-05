@@ -3505,8 +3505,11 @@ fn win64_call_timeout_still_fails_closed() {
     let error = engine
         .call_win64_with_timeout(CODE, &[0; 6], 1_000)
         .unwrap_err();
+    // A wall-clock stop is reported as a timeout, not as an early stop.
     assert!(
-        error.to_string().contains("before the guest returned"),
+        error
+            .to_string()
+            .contains("execution exceeded the total timeout of 1000 microseconds"),
         "{error}"
     );
     let diagnostic_snapshot = error

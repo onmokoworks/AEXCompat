@@ -2484,7 +2484,14 @@ impl GuestEngine<'static> {
             return Err(GuestError::Callback(error));
         }
         if rip != RETURN_ADDRESS {
-            let reason = if instruction_limit == 0 {
+            let reason = if instruction_limit == 0
+                && timeout_microseconds != 0
+                && started.elapsed() >= timeout
+            {
+                format!(
+                    "execution exceeded the total timeout of {timeout_microseconds} microseconds (RIP={rip:#x})"
+                )
+            } else if instruction_limit == 0 {
                 format!("execution stopped before the guest returned (RIP={rip:#x})")
             } else {
                 format!(
@@ -3067,9 +3074,28 @@ pub(super) fn initialize_windows_command_line_w(
     Ok(())
 }
 
+/// Wall-clock limit for one guest call when no instruction budget is set.
+/// AEXCOMPAT_TIMEOUT_MICROSECONDS overrides the 20 s default so callers with a
+/// longer per-case deadline are not cut short when the host is slow (for
+/// example when macOS schedules the worker on an efficiency core).
+fn default_timeout_microseconds() -> Result<u64, GuestError> {
+    match std::env::var("AEXCOMPAT_TIMEOUT_MICROSECONDS") {
+        Err(std::env::VarError::NotPresent) => Ok(TIMEOUT_MICROSECONDS),
+        Ok(value) => match value.parse::<u64>() {
+            Ok(micros) if micros > 0 && micros <= 3_600_000_000 => Ok(micros),
+            _ => Err(GuestError::Callback(
+                "AEXCOMPAT_TIMEOUT_MICROSECONDS must be 1..=3600000000".into(),
+            )),
+        },
+        Err(_) => Err(GuestError::Callback(
+            "AEXCOMPAT_TIMEOUT_MICROSECONDS must be UTF-8".into(),
+        )),
+    }
+}
+
 fn default_execution_limits() -> Result<(u64, usize), GuestError> {
     match std::env::var("AEXCOMPAT_INSTRUCTION_BUDGET") {
-        Err(std::env::VarError::NotPresent) => Ok((TIMEOUT_MICROSECONDS, MAX_INSTRUCTIONS)),
+        Err(std::env::VarError::NotPresent) => Ok((default_timeout_microseconds()?, MAX_INSTRUCTIONS)),
         Ok(value) => match value.parse::<usize>() {
             Ok(count) if count > 0 && count <= 2_000_000_000 => Ok((0, count)),
             _ => Err(GuestError::Callback(
