@@ -81,9 +81,6 @@
 #include "worker_selector_dispatch.hpp"
 #include "worker_runtime_admission.hpp"
 #include "worker_openmp_policy.hpp"
-#include "worker_bee_bib_installer.hpp"
-#include "worker_legacy_support_init.hpp"
-#include "worker_dvacore_main_thread.hpp"
 #include "worker_entry_admission.hpp"
 #include "worker_session.hpp"
 #include "worker_companion_manifest.hpp"
@@ -178,6 +175,7 @@
 #include "worker_l2_callback_selftests.hpp"
 #include "worker_l2_discovery_session.hpp"
 #include "worker_l2_entrypoint.hpp"
+#include "worker_l2_legacy_support_bootstrap.hpp"
 #include "worker_l2_render_runners.hpp"
 
 
