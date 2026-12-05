@@ -101,7 +101,12 @@ void drive(State& state, HMODULE u_module, bool u_sp_birth_exported,
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   // Fake mappings: only identity matters to the latch.
   alignas(16) static unsigned char first_mapping[16]{};
   alignas(16) static unsigned char second_mapping[16]{};

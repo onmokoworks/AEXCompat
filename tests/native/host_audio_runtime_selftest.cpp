@@ -48,7 +48,12 @@ int render_with_unchecked_audio(void*) {
 bool dependencies_ready(void*) { return true; }
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   aexcompat::host_audio::Runtime runtime;
   runtime.configure_admission(false, false, {0, 2});
   runtime.set_source(nullptr, 0);

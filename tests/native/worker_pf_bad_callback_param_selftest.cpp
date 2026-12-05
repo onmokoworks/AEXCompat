@@ -9,7 +9,12 @@
 #include <cstring>
 #include <iostream>
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   // The operand trace is part of what this harness pins (issue #1289), and
   // `extended_diag_enabled()` caches its answer on first use, so the variable
   // has to be set before any callback runs. Everything else the harness calls

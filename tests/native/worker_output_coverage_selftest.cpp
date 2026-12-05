@@ -11,7 +11,12 @@ using aexcompat::worker_runtime::output_coverage::inspect;
 using aexcompat::worker_runtime::output_coverage::seed;
 using aexcompat::worker_runtime::output_coverage::seed_geometry_valid;
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   int failures = 0;
   const auto check = [&](bool condition, const char* description) {
     if (!condition) { std::fprintf(stderr, "FAIL: %s\n", description); ++failures; }

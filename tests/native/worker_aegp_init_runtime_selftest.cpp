@@ -23,7 +23,12 @@ int32_t __cdecl death(void* global, void* refcon) {
 }
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   if (register_update_menu_hook(1, reinterpret_cast<void*>(&update), expected_refcon) ||
       register_idle_hook(1, reinterpret_cast<void*>(&idle), expected_refcon) ||
       register_command_hook(1, 1, 42, reinterpret_cast<void*>(&command), expected_refcon) ||

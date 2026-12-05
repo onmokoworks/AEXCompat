@@ -159,7 +159,12 @@ bool negative_cases() {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   const bool passed = valid_case() && freeform_value_cases() &&
                       windows_platform_choice_cases() &&
                       primary_group_case() && negative_cases();

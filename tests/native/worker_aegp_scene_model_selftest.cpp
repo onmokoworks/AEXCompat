@@ -55,7 +55,12 @@ bool aligned_token(void* handle) {
 
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   {
     using namespace aexcompat::scene_runtime;
     auto& state = scene_runtime_state();

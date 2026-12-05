@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 from _compile_cache import minihost_include_args, portable_cxx_flags
-from _native_selftest import ROOT, locate_optional
+from _native_selftest import ROOT, command_optional
 
 NAME = "worker_cross_thread_dispatch_world_selftest.exe"
 SOURCES = (
@@ -56,9 +56,9 @@ def _build_portable(tmp_path: Path) -> Path:
 
 
 def test_a_plugin_owned_thread_resolves_the_hosts_world(tmp_path):
-    selftest = locate_optional(NAME) or _build_portable(tmp_path)
+    argv = command_optional(NAME) or [str(_build_portable(tmp_path))]
     completed = subprocess.run(
-        [str(selftest)], cwd=ROOT, capture_output=True, text=True, timeout=60
+        argv, cwd=ROOT, capture_output=True, text=True, timeout=60
     )
     assert completed.returncode == 0, completed.stderr
     assert json.loads(completed.stdout) == {"cross_thread_dispatch_world": "passed"}

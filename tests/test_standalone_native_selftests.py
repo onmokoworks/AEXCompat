@@ -11,7 +11,14 @@ import subprocess
 
 import pytest
 
-from _native_selftest import ROOT, locate, run
+from _native_selftest import (
+    BUNDLED_SELFTEST_BINARY,
+    BUNDLED_SELFTESTS,
+    ROOT,
+    command,
+    locate,
+    run,
+)
 
 
 @pytest.mark.parametrize(
@@ -126,7 +133,7 @@ def test_aegp_pf_matte_rejects_missing_owned_authority():
 )
 def test_exit_only_standalone_selftest(executable):
     completed = subprocess.run(
-        [str(locate(executable))],
+        command(executable),
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -141,7 +148,7 @@ def test_exit_only_standalone_selftest(executable):
 
 def test_temporal_checkout_report_standalone_selftest():
     completed = subprocess.run(
-        [str(locate("worker_temporal_checkout_report_selftest.exe"))],
+        command("worker_temporal_checkout_report_selftest.exe"),
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -156,3 +163,90 @@ def test_temporal_checkout_report_standalone_selftest():
         "rejected_temporal_layer_checkouts": 17,
         "rejected_temporal_parameter_checkouts": 23,
     }
+
+
+def test_bundled_native_selftests_dispatcher_lists_exact_registry_and_fails_closed():
+    binary = locate(BUNDLED_SELFTEST_BINARY)
+    listed = subprocess.run(
+        [str(binary), "--list"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert listed.returncode == 0, listed.stderr
+    suites = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    assert len(suites) == len(set(suites)), "duplicate suite in --list"
+    assert frozenset(suites) == BUNDLED_SELFTESTS
+
+    for bad_args in (
+        [],
+        ["nonexistent_selftest"],
+        ["--list", "extra"],
+        ["worker_openmp_policy_selftest", "unexpected_arg"],
+    ):
+        rejected = subprocess.run(
+            [str(binary), *bad_args],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert rejected.returncode == 2, (bad_args, rejected.stdout, rejected.stderr)
+        assert not rejected.stdout
+        assert "aex_native_selftests:" in rejected.stderr
+
+
+def test_native_selftest_command_resolution_precedence(tmp_path, monkeypatch):
+    import _native_selftest as ns
+
+    monkeypatch.setattr(ns, "BUILD", tmp_path)
+    bundled = tmp_path / ns.BUNDLED_SELFTEST_BINARY
+    bundled.write_bytes(b"")
+    stale_standalone = tmp_path / "worker_openmp_policy_selftest.exe"
+    stale_standalone.write_bytes(b"")
+    non_bundled = tmp_path / "worker_handle_runtime_selftest.exe"
+    non_bundled.write_bytes(b"")
+
+    # Bundled suite prefers aex_native_selftests.exe over any stale standalone binary.
+    assert ns.command("worker_openmp_policy_selftest.exe", "--flag") == [
+        str(bundled),
+        "worker_openmp_policy_selftest",
+        "--flag",
+    ]
+
+    # Explicit override variable wins when present, and fails closed when missing
+    # without claiming default build directories were searched.
+    override_exe = tmp_path / "custom_override.exe"
+    override_exe.write_bytes(b"")
+    monkeypatch.setenv("AEXCOMPAT_TEST_OVERRIDE", str(override_exe))
+    assert ns.command(
+        "worker_openmp_policy_selftest.exe",
+        "--flag",
+        override_variable="AEXCOMPAT_TEST_OVERRIDE",
+    ) == [str(override_exe), "--flag"]
+
+    missing_override = tmp_path / "does_not_exist.exe"
+    monkeypatch.setenv("AEXCOMPAT_TEST_OVERRIDE", str(missing_override))
+    assert (
+        ns.command_optional(
+            "worker_openmp_policy_selftest.exe",
+            override_variable="AEXCOMPAT_TEST_OVERRIDE",
+        )
+        is None
+    )
+    with pytest.raises(AssertionError) as excinfo:
+        ns.command(
+            "worker_openmp_policy_selftest.exe",
+            override_variable="AEXCOMPAT_TEST_OVERRIDE",
+        )
+    message = str(excinfo.value)
+    assert str(missing_override) in message
+    assert ns.BUNDLED_SELFTEST_BINARY not in message
+    monkeypatch.delenv("AEXCOMPAT_TEST_OVERRIDE")
+
+    # Non-bundled suite always resolves to its standalone binary, never the bundle.
+    assert ns.command("worker_handle_runtime_selftest.exe", "--arg") == [
+        str(non_bundled),
+        "--arg",
+    ]

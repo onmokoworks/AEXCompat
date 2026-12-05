@@ -5,7 +5,12 @@
 #include <cstdlib>
 #include <string>
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   if (_wputenv_s(L"OMP_NUM_THREADS", L"7") != 0) return 1;
 
   std::string diagnostic;

@@ -280,8 +280,14 @@ void test_mask_reset() {
 }
 }  // namespace
 
-int main() {
+#ifdef AEXCOMPAT_SELFTEST_ENTRY
+int AEXCOMPAT_SELFTEST_ENTRY()
+#else
+int main()
+#endif
+{
   test_effect_reset();
   test_mask_reset();
   std::cout << "worker_cluster_effect_state_selftest: PASS\n";
+  return 0;
 }
