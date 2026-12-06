@@ -321,6 +321,7 @@ pub(super) fn live_render(
                 aexcompat_broker::image_render::RenderGpuBackend::Auto,
                 request.dependencies.clone(),
                 request.dependency_search_dirs.clone(),
+                false,
             )
             .map_err(|error| {
                 interactive_selection_failure(

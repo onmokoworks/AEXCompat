@@ -449,6 +449,7 @@ impl HarnessApp {
         self.close_live_session();
         let repository = self.repository.clone();
         let gpu_backend = self.gpu_backend;
+        let negotiate_output = self.negotiate_output;
         self.chain_render_fingerprint = Some(self.current_render_input_fingerprint());
         self.status = format!("Rendering {} effects in order...", plan.len());
         // A chain report describes all stage identities. Do not attribute it to
@@ -460,13 +461,13 @@ impl HarnessApp {
                         &repository, &stage.plugin, &stage.hash, native, output, &stage.parameters,
                         timing, stage.selection.path.is_smart(), stage.host_context.as_ref(),
                         stage.custom_ui_action.clone(), gpu_backend, stage.dependencies.clone(),
-                        stage.search_dirs.clone(),
+                        stage.search_dirs.clone(), negotiate_output,
                     )
                 } else { crate::worker_backend::render_experimental_image_with_approved_dependencies_and_search_dirs(
                     &repository, &stage.plugin, &stage.hash, input, output, &stage.parameters, timing,
                     stage.selection.path.is_smart(), stage.pixel_format,
                     stage.host_context.as_ref(), stage.custom_ui_action.clone(), gpu_backend,
-                    stage.dependencies.clone(), stage.search_dirs.clone(),
+                    stage.dependencies.clone(), stage.search_dirs.clone(), negotiate_output,
                 ) }.map_err(|error| error.to_string())?;
                 aexcompat_broker::image_render::annotate_interactive_selection(&mut report, stage.selection);
                 Ok(report)

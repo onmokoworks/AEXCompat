@@ -427,6 +427,43 @@ fn write_resident_input_slot(
     Ok((width, height))
 }
 
+#[derive(Clone, Copy)]
+enum ResidentPrimaryInput<'a> {
+    ImagePath(&'a Path),
+    RawArgb {
+        width: u32,
+        height: u32,
+        bytes: &'a [u8],
+    },
+}
+
+fn write_resident_raw_input_slot(
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+    slot: &Path,
+    format: MacRenderFormat,
+) -> Result<(u32, u32), String> {
+    if width == 0 || height == 0 || width > MAX_WIDTH || height > MAX_HEIGHT {
+        return Err(format!(
+            "resident raw input dimensions must be 1x1..={MAX_WIDTH}x{MAX_HEIGHT}; got {width}x{height}"
+        ));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(format.bytes_per_pixel()))
+        .ok_or_else(|| "resident raw input size overflow".to_string())?;
+    if bytes.len() != expected {
+        return Err(format!(
+            "resident raw input has {} bytes, expected {expected}",
+            bytes.len()
+        ));
+    }
+    std::fs::write(slot, bytes)
+        .map_err(|error| format!("write resident raw input slot: {error}"))?;
+    Ok((width, height))
+}
+
 fn validate_resident_image_dimensions(input: &Path) -> Result<(u32, u32), String> {
     let (width, height) = image::image_dimensions(input)
         .map_err(|error| format!("read input dimensions: {error}"))?;
@@ -829,7 +866,7 @@ struct StagedLayerEntry {
 fn start_resident_worker(
     candidates: &[GuestWorkerCandidate],
     aex: &Path,
-    input: &Path,
+    input: ResidentPrimaryInput<'_>,
     format: MacRenderFormat,
     fixture: Option<&MacFixtureLaunch<'_>>,
     negotiate_output: bool,
@@ -930,7 +967,7 @@ fn start_resident_worker(
 fn launch_resident_candidate(
     candidate: &GuestWorkerCandidate,
     aex: &Path,
-    input: &Path,
+    input: ResidentPrimaryInput<'_>,
     format: MacRenderFormat,
     fixture: Option<&MacFixtureLaunch<'_>>,
     negotiate_output: bool,
@@ -952,7 +989,16 @@ fn launch_resident_candidate(
     let output_slot = session
         .root()
         .join(format!("output.{}", format.pixel_format()));
-    let (width, height) = write_resident_input_slot(input, &input_slot, primary_format)?;
+    let (width, height) = match input {
+        ResidentPrimaryInput::ImagePath(path) => {
+            write_resident_input_slot(path, &input_slot, primary_format)?
+        }
+        ResidentPrimaryInput::RawArgb {
+            width,
+            height,
+            bytes,
+        } => write_resident_raw_input_slot(width, height, bytes, &input_slot, primary_format)?,
+    };
     let plugin_sha256 = format!(
         "{:x}",
         Sha256::digest(
@@ -1529,7 +1575,7 @@ fn render_single_fixture_headless(
     let mut started = start_resident_worker(
         &workers,
         aex,
-        &loaded.primary_layer,
+        ResidentPrimaryInput::ImagePath(&loaded.primary_layer),
         format,
         Some(&launch),
         false,
@@ -1846,10 +1892,31 @@ fn start_resident_session(
     )
 }
 
+#[cfg(test)]
 fn start_resident_session_with_geometry(
     candidates: &[GuestWorkerCandidate],
     aex: &Path,
     input: &Path,
+    output_directory: &Path,
+    format: MacRenderFormat,
+    layers: Vec<(u32, PathBuf)>,
+    negotiate_output: bool,
+) -> Result<ResidentSessionHandle, String> {
+    start_resident_session_with_input(
+        candidates,
+        aex,
+        ResidentPrimaryInput::ImagePath(input),
+        output_directory,
+        format,
+        layers,
+        negotiate_output,
+    )
+}
+
+fn start_resident_session_with_input(
+    candidates: &[GuestWorkerCandidate],
+    aex: &Path,
+    input: ResidentPrimaryInput<'_>,
     _output_directory: &Path,
     format: MacRenderFormat,
     layers: Vec<(u32, PathBuf)>,

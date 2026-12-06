@@ -120,6 +120,7 @@ impl HarnessApp {
                     path,
                     size: bytes.len() as u64,
                     sha256: format!("{:X}", Sha256::digest(&bytes)),
+                    origin: crate::mac_gui_support::DependencyOrigin::Manual,
                 });
                 match self.approve_session() {
                     Ok(()) => self.status = "Dependency manifest refreshed.".into(),

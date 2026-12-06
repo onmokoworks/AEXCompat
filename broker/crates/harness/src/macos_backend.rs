@@ -1,18 +1,23 @@
 // GUI から見たワーカーの窓口の macOS 版。Windows 版の画面が呼ぶ broker の関数と
 // 同じ形で、x64 guest の常駐セッションを使って描く。guest でできないもの
 // （GPU、マスクやカメラの文脈、Custom UI の操作、frame 0 / 30fps 以外の時刻、
-// 依存 DLL、色深度を保ったままのチェーン）は Unsupported として明示的に失敗させる。
+// 依存 DLL）は Unsupported として明示的に失敗させる。
 // 依存フォルダは画面が AEX の隣から自動で渡してくるので拒否せず、guest が
 // 読まなかったことを報告に残す。
 //
 // 読み込んだ AEX のハッシュは記録するだけで、起動の条件にはしない
 // （CLAUDE.md の record, never enforce）。常駐セッションの再利用は、パスでは
-// なく AEX と入力の中身のハッシュで決める。
+// なく AEX と入力の中身のハッシュ（パス・サイズ・更新時刻でキャッシュ）で決める。
 
 use super::{
     DynamicParameterUi, GuestWorkerCandidate, MacRenderFormat, RESIDENT_RENDER_DEADLINE,
-    ResidentCommand, ResidentSessionHandle, discover_parameters, guest_worker_candidates,
-    selected_layer_paths, start_resident_session_with_geometry,
+    ResidentCommand, ResidentPrimaryInput, ResidentSessionHandle, discover_parameters,
+    guest_worker_candidates, selected_layer_paths, start_resident_session_with_input,
+};
+use crate::mac_gui_support::{
+    FileHashCache, argb_to_rgba_for_chain, chain_raw_extension_for_format,
+    cleanup_stale_live_render_artifacts, is_live_render_output_path, raw_argb_session_input_sha256,
+    rgba_to_argb_for_guest,
 };
 use aexcompat_broker::image_render::{
     NativeImageInput, RenderGpuBackend, RenderPixelFormat, RenderTiming, RenderUiAction,
@@ -21,14 +26,16 @@ use aexcompat_broker::render_fixture::InteractiveParameter;
 use aexcompat_broker::render_request::HostContext;
 use aexcompat_broker::secure_image_dispatch::ApprovedImageArtifact;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{LazyLock, Mutex, MutexGuard, TryLockError};
 
 /// The guest renders frame 0 of a 30 fps timeline with a one-frame step.
 const GUEST_TIME_SCALE: u32 = 30;
+
+static FILE_HASH_CACHE: LazyLock<Mutex<FileHashCache>> =
+    LazyLock::new(|| Mutex::new(FileHashCache::new(256)));
 
 fn unsupported(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, message.into())
@@ -39,7 +46,10 @@ fn failed(message: impl Into<String>) -> io::Error {
 }
 
 fn file_sha256(path: &Path) -> io::Result<String> {
-    Ok(format!("{:x}", Sha256::digest(std::fs::read(path)?)))
+    let mut cache = FILE_HASH_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache.sha256(path)
 }
 
 /// Replaces worker paths and stderr text with a count so a report stays shareable.
@@ -140,6 +150,7 @@ struct SessionKey {
     input_sha256: String,
     format: MacRenderFormat,
     layers: Vec<(u32, PathBuf, String)>,
+    negotiate_output: bool,
 }
 
 struct CachedSession {
@@ -216,11 +227,12 @@ fn apply_requested_close(guard: &mut MutexGuard<'static, Option<CachedSession>>)
     }
 }
 
-fn session_key(
+fn session_key_with_input_hash(
     plugin_path: &Path,
-    input_path: &Path,
+    input_sha256: String,
     format: MacRenderFormat,
     parameters: &[InteractiveParameter],
+    negotiate_output: bool,
 ) -> io::Result<SessionKey> {
     let layers = selected_layer_paths(parameters)
         .into_iter()
@@ -228,17 +240,35 @@ fn session_key(
         .collect::<io::Result<Vec<_>>>()?;
     Ok(SessionKey {
         plugin_sha256: file_sha256(plugin_path)?,
-        input_sha256: file_sha256(input_path)?,
+        input_sha256,
         format,
         layers,
+        negotiate_output,
     })
+}
+
+fn session_key(
+    plugin_path: &Path,
+    input_path: &Path,
+    format: MacRenderFormat,
+    parameters: &[InteractiveParameter],
+    negotiate_output: bool,
+) -> io::Result<SessionKey> {
+    let input_sha256 = file_sha256(input_path)?;
+    session_key_with_input_hash(
+        plugin_path,
+        input_sha256,
+        format,
+        parameters,
+        negotiate_output,
+    )
 }
 
 fn ensure_session<'a>(
     guard: &'a mut MutexGuard<'static, Option<CachedSession>>,
     repository: &Path,
     plugin_path: &Path,
-    input_path: &Path,
+    input: ResidentPrimaryInput<'_>,
     key: SessionKey,
 ) -> io::Result<&'a mut CachedSession> {
     if guard.as_ref().is_none_or(|cached| cached.key != key) {
@@ -256,14 +286,14 @@ fn ensure_session<'a>(
             .iter()
             .map(|(slot, path, _)| (*slot, path.clone()))
             .collect();
-        let session = start_resident_session_with_geometry(
+        let session = start_resident_session_with_input(
             &candidates,
             plugin_path,
-            input_path,
+            input,
             Path::new("."),
             key.format,
             layers,
-            false,
+            key.negotiate_output,
         )
         .map_err(failed)?;
         **guard = Some(CachedSession { key, session });
@@ -299,22 +329,67 @@ fn unique_suffix() -> u128 {
         .unwrap_or_default()
 }
 
-fn render_in_guest(
+fn validate_guest_render_options(
+    timing: RenderTiming,
+    host_context: Option<&HostContext>,
+    custom_ui_action: Option<&RenderUiAction>,
+    gpu_backend: RenderGpuBackend,
+    dependencies: &[ApprovedImageArtifact],
+) -> io::Result<()> {
+    if host_context.is_some() {
+        return Err(unsupported(
+            "mask, spatial and render context are not available in the macOS x64 guest",
+        ));
+    }
+    if custom_ui_action.is_some() {
+        return Err(unsupported(
+            "custom UI actions are not available in the macOS x64 guest",
+        ));
+    }
+    if !matches!(gpu_backend, RenderGpuBackend::Auto | RenderGpuBackend::Cpu) {
+        return Err(unsupported(
+            "GPU backends are not available in the macOS x64 guest; use Auto or CPU",
+        ));
+    }
+    if timing.current_time != 0 || timing.time_step != 1 || timing.time_scale != GUEST_TIME_SCALE {
+        return Err(unsupported(
+            "the macOS x64 guest renders frame 0 at 30 fps with a one-frame step only",
+        ));
+    }
+    if !dependencies.is_empty() {
+        // An AEX that loads a DLL at run time would get nothing and could
+        // still look successful, so this fails instead of rendering.
+        return Err(unsupported(
+            "dependency DLLs are not loaded by the macOS x64 guest",
+        ));
+    }
+    Ok(())
+}
+
+struct GuestFrameOutput {
+    staged: StagedOutput,
+    result: super::RenderResult,
+    staged_plugin_sha256: String,
+    guest_report: Value,
+    suffix: u128,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_resident_frame(
     repository: &Path,
     plugin_path: &Path,
-    input_path: &Path,
+    input: ResidentPrimaryInput<'_>,
+    key: SessionKey,
     output_path: &Path,
     parameters: &[InteractiveParameter],
-    pixel_format: RenderPixelFormat,
+    format: MacRenderFormat,
     smart: bool,
-) -> io::Result<Value> {
-    let format = guest_format(pixel_format);
+) -> io::Result<GuestFrameOutput> {
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let key = session_key(plugin_path, input_path, format, parameters)?;
     let mut guard = lock_session();
-    let cached = ensure_session(&mut guard, repository, plugin_path, input_path, key)?;
+    let cached = ensure_session(&mut guard, repository, plugin_path, input, key)?;
     // Deep formats write a new folder holding the artifact and a PNG preview;
     // the artifact writer creates it and refuses an existing one, so every
     // render gets its own folder next to the PNG.
@@ -327,7 +402,7 @@ fn render_in_guest(
     } else {
         output_path.with_extension(format!("{suffix}.partial.png"))
     };
-    let mut staged = StagedOutput {
+    let staged = StagedOutput {
         path: guest_output.clone(),
         directory: deep,
         keep: false,
@@ -359,7 +434,7 @@ fn render_in_guest(
     apply_requested_close(&mut guard);
     drop(guard);
     let mut guest_report: Value =
-        serde_json::from_str(&result.report).unwrap_or(Value::String(result.report));
+        serde_json::from_str(&result.report).unwrap_or(Value::String(result.report.clone()));
     scrub_security(&mut guest_report);
     // The GUI stamps the path it asked for into its receipt. A guest that ran
     // the other path must not pass as the requested one (#606).
@@ -371,29 +446,83 @@ fn render_in_guest(
             ran_path.unwrap_or("unknown")
         )));
     }
+    Ok(GuestFrameOutput {
+        staged,
+        result,
+        staged_plugin_sha256,
+        guest_report,
+        suffix,
+    })
+}
+
+fn copy_preview_atomically(preview: &Path, output_path: &Path, suffix: u128) -> io::Result<()> {
+    // Copy beside the output first so a failed copy never truncates a
+    // file the user chose to overwrite.
+    let partial = output_path.with_extension(format!("{suffix}.partial.png"));
+    if let Err(error) =
+        std::fs::copy(preview, &partial).and_then(|_| std::fs::rename(&partial, output_path))
+    {
+        let _ = std::fs::remove_file(&partial);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_in_guest(
+    repository: &Path,
+    plugin_path: &Path,
+    input_path: &Path,
+    output_path: &Path,
+    parameters: &[InteractiveParameter],
+    pixel_format: RenderPixelFormat,
+    smart: bool,
+    negotiate_output: bool,
+) -> io::Result<Value> {
+    let format = guest_format(pixel_format);
+    let key = session_key(
+        plugin_path,
+        input_path,
+        format,
+        parameters,
+        negotiate_output,
+    )?;
+    let mut frame = dispatch_resident_frame(
+        repository,
+        plugin_path,
+        ResidentPrimaryInput::ImagePath(input_path),
+        key,
+        output_path,
+        parameters,
+        format,
+        smart,
+    )?;
+    let deep = format != MacRenderFormat::PngArgb8;
     if deep {
-        let preview = result
+        let preview = frame
+            .result
             .preview
             .as_deref()
             .ok_or_else(|| failed("guest wrote no preview for the deep artifact"))?;
-        // Copy beside the output first so a failed copy never truncates a
-        // file the user chose to overwrite.
-        let partial = output_path.with_extension(format!("{suffix}.partial.png"));
-        if let Err(error) =
-            std::fs::copy(preview, &partial).and_then(|_| std::fs::rename(&partial, output_path))
-        {
-            let _ = std::fs::remove_file(&partial);
-            return Err(error);
-        }
+        copy_preview_atomically(preview, output_path, frame.suffix)?;
     } else {
-        std::fs::rename(&staged.path, output_path)?;
+        std::fs::rename(&frame.staged.path, output_path)?;
     }
-    staged.keep = true;
+    frame.staged.keep = true;
+    let cleaned_stale_artifacts = if is_live_render_output_path(repository, output_path) {
+        let keep = deep.then_some(frame.staged.path.as_path());
+        cleanup_stale_live_render_artifacts(repository, keep)
+            .map(|report| report.removed)
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let artifact = deep.then(|| {
-        result
+        frame
+            .result
             .output
             .strip_prefix(output_path.parent().unwrap_or(Path::new("")))
-            .unwrap_or(&result.output)
+            .unwrap_or(&frame.result.output)
             .display()
             .to_string()
     });
@@ -401,9 +530,11 @@ fn render_in_guest(
         "passed": true,
         "platform": "macos_x64_guest",
         "pixel_format": pixel_format.report_name(),
-        "plugin_sha256": staged_plugin_sha256,
+        "plugin_sha256": frame.staged_plugin_sha256,
+        "negotiate_output": negotiate_output,
         "artifact": artifact,
-        "guest_report": guest_report,
+        "cleaned_stale_artifacts": cleaned_stale_artifacts,
+        "guest_report": frame.guest_report,
     }))
 }
 
@@ -423,34 +554,15 @@ pub(crate) fn render_experimental_image_with_approved_dependencies_and_search_di
     gpu_backend: RenderGpuBackend,
     dependencies: Vec<ApprovedImageArtifact>,
     dependency_search_dirs: Vec<PathBuf>,
+    negotiate_output: bool,
 ) -> io::Result<Value> {
-    if host_context.is_some() {
-        return Err(unsupported(
-            "mask, spatial and render context are not available in the macOS x64 guest",
-        ));
-    }
-    if custom_ui_action.is_some() {
-        return Err(unsupported(
-            "custom UI actions are not available in the macOS x64 guest",
-        ));
-    }
-    if !matches!(gpu_backend, RenderGpuBackend::Auto | RenderGpuBackend::Cpu) {
-        return Err(unsupported(
-            "GPU backends are not available in the macOS x64 guest; use Auto or CPU",
-        ));
-    }
-    if timing.current_time != 0 || timing.time_step != 1 || timing.time_scale != GUEST_TIME_SCALE {
-        return Err(unsupported(
-            "the macOS x64 guest renders frame 0 at 30 fps with a one-frame step only",
-        ));
-    }
-    if !dependencies.is_empty() {
-        // An AEX that loads a DLL at run time would get nothing and could
-        // still look successful, so this fails instead of rendering.
-        return Err(unsupported(
-            "dependency DLLs are not loaded by the macOS x64 guest",
-        ));
-    }
+    validate_guest_render_options(
+        timing,
+        host_context,
+        custom_ui_action.as_ref(),
+        gpu_backend,
+        &dependencies,
+    )?;
     let mut report = render_in_guest(
         repository,
         plugin_path,
@@ -459,6 +571,7 @@ pub(crate) fn render_experimental_image_with_approved_dependencies_and_search_di
         parameters,
         pixel_format,
         smart,
+        negotiate_output,
     )?;
     report["inspection_plugin_sha256"] = json!(approved_sha256.to_ascii_lowercase());
     report["guest_ignored_dependency_folders"] = json!(dependency_search_dirs.len());
@@ -594,23 +707,109 @@ pub(crate) fn render_experimental_image_with_auto_opencl_policy(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_native_image_with_dependencies(
-    _repository: &Path,
-    _plugin_path: &Path,
-    _inspected_sha256: &str,
-    _input: &NativeImageInput,
-    _output_path: &Path,
-    _parameters: &[InteractiveParameter],
-    _timing: RenderTiming,
-    _smart: bool,
-    _host_context: Option<&HostContext>,
-    _custom_ui_action: Option<RenderUiAction>,
-    _gpu_backend: RenderGpuBackend,
-    _dependencies: Vec<ApprovedImageArtifact>,
-    _search_dirs: Vec<PathBuf>,
+    repository: &Path,
+    plugin_path: &Path,
+    inspected_sha256: &str,
+    input: &NativeImageInput,
+    output_path: &Path,
+    parameters: &[InteractiveParameter],
+    timing: RenderTiming,
+    smart: bool,
+    host_context: Option<&HostContext>,
+    custom_ui_action: Option<RenderUiAction>,
+    gpu_backend: RenderGpuBackend,
+    dependencies: Vec<ApprovedImageArtifact>,
+    search_dirs: Vec<PathBuf>,
+    negotiate_output: bool,
 ) -> io::Result<Value> {
-    Err(unsupported(
-        "16/32 bpc effect chains are not available in the macOS x64 guest yet; use 8 bpc",
-    ))
+    validate_guest_render_options(
+        timing,
+        host_context,
+        custom_ui_action.as_ref(),
+        gpu_backend,
+        &dependencies,
+    )?;
+    if input.world_layout.is_some() {
+        return Err(unsupported(
+            "custom world layouts are not available in the macOS x64 guest",
+        ));
+    }
+    input.validate()?;
+    let argb_input = rgba_to_argb_for_guest(input.width, input.height, input.format, &input.rgba)?;
+    let input_sha256 =
+        raw_argb_session_input_sha256(input.width, input.height, input.format, &argb_input);
+    let format = guest_format(input.format);
+    let key = session_key_with_input_hash(
+        plugin_path,
+        input_sha256,
+        format,
+        parameters,
+        negotiate_output,
+    )?;
+    let mut frame = dispatch_resident_frame(
+        repository,
+        plugin_path,
+        ResidentPrimaryInput::RawArgb {
+            width: input.width,
+            height: input.height,
+            bytes: &argb_input,
+        },
+        key,
+        output_path,
+        parameters,
+        format,
+        smart,
+    )?;
+    let deep = format != MacRenderFormat::PngArgb8;
+    if deep {
+        let preview = frame
+            .result
+            .preview
+            .as_deref()
+            .ok_or_else(|| failed("guest wrote no preview for the deep chain stage"))?;
+        let raw_argb_path = match format {
+            MacRenderFormat::RawArgb16 => frame.result.output.clone(),
+            MacRenderFormat::ExrArgb32f => frame.staged.path.join("output.argb"),
+            MacRenderFormat::PngArgb8 => unreachable!(),
+        };
+        let raw_argb = std::fs::read(&raw_argb_path)?;
+        let raw_rgba = argb_to_rgba_for_chain(input.format, &raw_argb)?;
+        let raw_extension = chain_raw_extension_for_format(input.format)
+            .ok_or_else(|| failed("missing chain raw extension for deep format"))?;
+        let raw_output_path = output_path.with_extension(raw_extension);
+        let partial_raw = output_path.with_extension(format!("{}.partial.raw", frame.suffix));
+        if let Err(error) = std::fs::write(&partial_raw, &raw_rgba)
+            .and_then(|()| std::fs::rename(&partial_raw, &raw_output_path))
+        {
+            let _ = std::fs::remove_file(&partial_raw);
+            return Err(error);
+        }
+        if let Err(error) = copy_preview_atomically(preview, output_path, frame.suffix) {
+            let _ = std::fs::remove_file(&raw_output_path);
+            return Err(error);
+        }
+        // Leave `frame.staged.keep = false` so the temporary `.artifact` directory
+        // is removed immediately before returning to `ChainScratch::cleanup`.
+    } else {
+        std::fs::rename(&frame.staged.path, output_path)?;
+        frame.staged.keep = true;
+    }
+    Ok(json!({
+        "passed": true,
+        "platform": "macos_x64_guest",
+        "pixel_format": input.format.report_name(),
+        "plugin_sha256": frame.staged_plugin_sha256,
+        "inspection_plugin_sha256": inspected_sha256.to_ascii_lowercase(),
+        "negotiate_output": negotiate_output,
+        "guest_ignored_dependency_folders": search_dirs.len(),
+        "requested_timing": {
+            "current_time": timing.current_time,
+            "time_step": timing.time_step,
+            "total_time": timing.total_time,
+            "time_scale": timing.time_scale,
+        },
+        "guest_report": frame.guest_report,
+    }))
 }
 
 /// Builds the USER_CHANGED_PARAM report from (slot, ui_flags, flags) rows so

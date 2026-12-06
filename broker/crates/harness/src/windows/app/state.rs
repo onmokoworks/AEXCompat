@@ -169,6 +169,7 @@ pub(in crate::windows) struct HarnessApp {
     pub(in crate::windows) smart_render_capability: Option<InspectedRenderCapability>,
     pub(in crate::windows) smart_render_manual_override: bool,
     pub(in crate::windows) pixel_format: aexcompat_broker::image_render::RenderPixelFormat,
+    pub(in crate::windows) negotiate_output: bool,
     pub(in crate::windows) gpu_backend: aexcompat_broker::image_render::RenderGpuBackend,
     pub(in crate::windows) frame: i32,
     pub(in crate::windows) frames_per_second: u32,
@@ -253,6 +254,7 @@ impl HarnessApp {
             smart_render_capability: None,
             smart_render_manual_override: false,
             pixel_format: aexcompat_broker::image_render::RenderPixelFormat::Argb8,
+            negotiate_output: false,
             gpu_backend: aexcompat_broker::image_render::RenderGpuBackend::Auto,
             frame: 0,
             frames_per_second: 30,
@@ -356,6 +358,22 @@ impl HarnessApp {
             self.apply_custom_ui_draw_to_render,
             self.custom_ui_click_point,
             self.custom_ui_click_color,
+            self.negotiate_output,
+        )
+    }
+
+    /// Returns an early warning when the selected AEX has dependency DLLs that
+    /// the macOS x64 guest cannot load.
+    pub(in crate::windows) fn mac_dependency_notice(
+        &self,
+    ) -> Option<crate::mac_gui_support::MacDependencyNotice> {
+        if !crate::worker_backend::IS_MACOS_GUEST_BACKEND {
+            return None;
+        }
+        crate::mac_gui_support::mac_dependency_notice(
+            self.dependencies
+                .iter()
+                .map(|dependency| (dependency.path.as_path(), dependency.origin)),
         )
     }
 

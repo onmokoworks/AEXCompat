@@ -1563,6 +1563,12 @@ fn render_input_changes_invalidate_the_previous_ui_output() {
     let before_color_edit = app.current_render_input_fingerprint();
     app.custom_ui_click_color[2] = 0.5;
     assert_ne!(app.current_render_input_fingerprint(), before_color_edit);
+    let before_negotiate_edit = app.current_render_input_fingerprint();
+    app.negotiate_output = !app.negotiate_output;
+    assert_ne!(
+        app.current_render_input_fingerprint(),
+        before_negotiate_edit
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

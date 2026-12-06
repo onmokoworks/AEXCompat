@@ -62,6 +62,29 @@ impl HarnessApp {
                 "32 bpc float",
             );
         });
+        if crate::worker_backend::SUPPORTS_NEGOTIATE_OUTPUT {
+            analysis_setting_row(
+                ui,
+                self.ui_kit.text("Output size", "出力サイズ"),
+                |ui| {
+                    if ui
+                        .checkbox(
+                            &mut self.negotiate_output,
+                            self.ui_kit
+                                .text("Negotiate output size", "出力サイズを交渉"),
+                        )
+                        .on_hover_text(self.ui_kit.text(
+                            "Allow expanding effects to resize the output canvas in the macOS x64 guest.",
+                            "macOS の x64 guest で広がる系エフェクトの出力サイズ拡張を許可します。",
+                        ))
+                        .changed()
+                    {
+                        self.close_live_session();
+                        self.start_live_render_if_ready();
+                    }
+                },
+            );
+        }
         analysis_setting_row(
             ui,
             self.ui_kit.text("GPU backend", "GPUバックエンド"),

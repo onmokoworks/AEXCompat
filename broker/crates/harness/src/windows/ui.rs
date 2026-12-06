@@ -160,6 +160,9 @@ impl AexUiKit {
             "Effect Controls capability inspection failed safely; rendering is blocked." => {
                 "エフェクトコントロールの機能検査が安全に停止しました。レンダーは無効です。"
             }
+            "Effect Controls loaded, but this AEX cannot render on macOS because it has dependency DLLs." => {
+                "エフェクトコントロールを読み込みましたが、依存 DLL があるためこの AEX は macOS では描画できません。"
+            }
             _ => return status.into(),
         };
         translated.into()
