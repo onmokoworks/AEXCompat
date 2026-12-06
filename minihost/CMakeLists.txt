@@ -323,6 +323,7 @@ set(AEXCOMPAT_MINIHOST_SMART_SOURCES
     src/smart/worker_smart_execution.cpp
     src/smart/worker_smart_finalize.cpp
     src/smart/worker_smart_finalize_selftest.cpp
+    src/smart/worker_smart_pr_gpu_host.cpp
     src/smart/worker_smart_render_runtime.cpp
     src/smart/worker_smart_report.cpp
     src/smart/worker_smart_runtime.cpp
