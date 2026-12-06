@@ -287,6 +287,7 @@ set(AEXCOMPAT_MINIHOST_AEGP_SOURCES
     src/aegp/worker_aegp_scene_model.cpp
     src/aegp/worker_aegp_scene_runtime.cpp
     src/aegp/worker_aegp_scene_selftests.cpp
+    src/aegp/worker_aegp_scene_streams.cpp
     src/aegp/worker_aegp_scene_transaction.cpp
     src/aegp/worker_aegp_staged_item_runtime.cpp
     src/aegp/worker_aegp_timeline_probe.cpp
