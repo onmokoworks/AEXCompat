@@ -350,6 +350,7 @@ set(AEXCOMPAT_MINIHOST_RENDER_SOURCES
     src/render/worker_classic_runtime.cpp
     src/render/worker_color_settings_runtime.cpp
     src/render/worker_color_settings_selftests.cpp
+    src/render/worker_mask_keyframe_callbacks.cpp
     src/render/worker_mask_runtime.cpp
     src/render/worker_mask_runtime_callbacks.cpp
     src/render/worker_mask_selftests.cpp
