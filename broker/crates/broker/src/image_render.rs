@@ -21,6 +21,7 @@ mod inspection_and_probes;
 mod native_input;
 mod render_operations;
 mod session;
+mod transport_policy;
 mod types_and_transport;
 #[cfg(not(windows))]
 mod unsupported;
@@ -36,16 +37,7 @@ pub use declarative_fixture::render_declarative_fixture;
 pub(crate) use diagnostics::isolated_worker_diagnostics;
 #[cfg(test)]
 pub(crate) use diagnostics::stderr_tail;
-pub use diagnostics::{
-    FRAME_DEADLINE_ENV, MAX_FRAME_DEADLINE_MS, MIN_FRAME_DEADLINE_MS,
-    PF_OUTFLAG2_SUPPORTS_SMART_RENDER, PreparedGpuRuntimePolicy, decode_bounded_image,
-    decode_bounded_image_for_format, interactive_frame_deadline_ms, prepare_gpu_runtime_policy,
-    smart_render_advertised,
-};
-pub(crate) use diagnostics::{
-    INTERACTIVE_RENDER_TIMEOUT_MS, MAX_DIMENSION, MAX_PIXELS, MAX_STDERR_TAIL_BYTES,
-    decode_sha256_hex, propagate_bee_facade,
-};
+pub(crate) use diagnostics::{MAX_STDERR_TAIL_BYTES, propagate_bee_facade};
 #[cfg(windows)]
 pub use independent_cases::IndependentCaseBatch;
 pub use inspection_and_probes::{
@@ -110,6 +102,15 @@ pub use session::{
 };
 #[cfg(windows)]
 pub use session::{InteractiveRenderSession, InteractiveSessionOpen};
+pub use transport_policy::{
+    FRAME_DEADLINE_ENV, MAX_FRAME_DEADLINE_MS, MIN_FRAME_DEADLINE_MS,
+    PF_OUTFLAG2_SUPPORTS_SMART_RENDER, PreparedGpuRuntimePolicy, decode_bounded_image,
+    decode_bounded_image_for_format, interactive_frame_deadline_ms, prepare_gpu_runtime_policy,
+    smart_render_advertised,
+};
+pub(crate) use transport_policy::{
+    INTERACTIVE_RENDER_TIMEOUT_MS, MAX_DIMENSION, MAX_PIXELS, decode_sha256_hex,
+};
 pub use types_and_transport::{
     GpuRuntimePolicyInput, RenderGpuBackend, RenderTiming, RenderUiAction, TimedLayerImage,
 };
