@@ -326,7 +326,8 @@ set(AEXCOMPAT_MINIHOST_SMART_SOURCES
     src/smart/worker_smart_render_runtime.cpp
     src/smart/worker_smart_report.cpp
     src/smart/worker_smart_runtime.cpp
-    src/smart/worker_smart_setup.cpp)
+    src/smart/worker_smart_setup.cpp
+    src/smart/worker_smart_video_frames.cpp)
 
 set(AEXCOMPAT_MINIHOST_GPU_SOURCES
     src/gpu/gpu_cuda_backend.cpp
