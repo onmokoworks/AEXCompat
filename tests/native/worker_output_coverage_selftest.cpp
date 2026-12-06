@@ -59,11 +59,40 @@ int main()
     check(!seed_geometry_valid(nullptr, 512, 3, 2, 3 * depth, depth) &&
               !seed(nullptr, 512, 3, 2, 3 * depth, depth),
           "null output is refused before initialization");
-    for (int32_t odd_width : {1, 7, 17}) {
-      constexpr int32_t rows = 13;
+    for (int32_t odd_width : {1, 7, 17, 1920}) {
+      const int32_t rows = odd_width == 1920 ? 2 : 13;
       std::vector<unsigned char> packed(odd_width * rows * depth, 0xCC);
       check(seed(packed.data(), packed.size(), odd_width, rows,
-                 odd_width * depth, depth), "packed odd world can be seeded");
+                 odd_width * depth, depth), "packed world can be seeded");
+      // Direct byte-for-byte comparison against the original scalar reference
+      // formula across all supported depths, odd widths, and 1080p-wide rows.
+      std::vector<unsigned char> scalar_ref(odd_width * rows * depth, 0xCC);
+      for (int32_t y = 0; y < rows; ++y) {
+        for (int32_t x = 0; x < odd_width; ++x) {
+          for (int32_t b = 0; b < depth; ++b) {
+            unsigned char ref_byte{};
+            if (depth == 16 && b % 4 == 3) {
+              ref_byte = 0x3F;
+            } else {
+              uint64_t state =
+                  (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) |
+                  static_cast<uint32_t>(y);
+              state ^= static_cast<uint64_t>(depth) << 48;
+              state ^= static_cast<uint64_t>(b) * 0x9e3779b97f4a7c15ULL;
+              state += 0x9e3779b97f4a7c15ULL;
+              state = (state ^ (state >> 30)) * 0xbf58476d1ce4e5b9ULL;
+              state = (state ^ (state >> 27)) * 0x94d049bb133111ebULL;
+              const auto value =
+                  static_cast<unsigned char>((state ^ (state >> 31)) >> 56);
+              ref_byte = value == 0xCC ? 0xCD : value;
+            }
+            scalar_ref[(static_cast<std::size_t>(y) * odd_width + x) * depth + b] =
+                ref_byte;
+          }
+        }
+      }
+      check(packed == scalar_ref,
+            "specialized seed matches original scalar reference byte for byte");
       if (odd_width == 17) {
         // Frozen byte fingerprints of the original initialization, independent
         // of the refactored geometry helper and of inspect's pattern generator.

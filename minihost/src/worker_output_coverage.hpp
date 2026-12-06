@@ -23,21 +23,28 @@ struct Result {
   int32_t max_column_run{};
 };
 
+inline unsigned char base_pattern_byte_from_base(uint64_t pixel_base,
+                                                 int32_t byte_index) {
+  uint64_t state =
+      pixel_base ^ (static_cast<uint64_t>(byte_index) * 0x9e3779b97f4a7c15ULL);
+  state += 0x9e3779b97f4a7c15ULL;
+  state = (state ^ (state >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  state = (state ^ (state >> 27)) * 0x94d049bb133111ebULL;
+  const auto value = static_cast<unsigned char>((state ^ (state >> 31)) >> 56);
+  return value == 0xCC ? 0xCD : value;
+}
+
 inline unsigned char base_pattern_byte(int32_t x, int32_t y, int32_t pixel_bytes,
                                   int32_t byte_index) {
   // In little-endian ARGB32F, byte 3 of each channel contains the exponent.
   // 0x3F keeps every sentinel channel finite instead of confusing partial
   // coverage with a plug-in-produced NaN/Inf diagnostic.
   if (pixel_bytes == 16 && byte_index % 4 == 3) return 0x3F;
-  uint64_t state = (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) |
-                   static_cast<uint32_t>(y);
-  state ^= static_cast<uint64_t>(pixel_bytes) << 48;
-  state ^= static_cast<uint64_t>(byte_index) * 0x9e3779b97f4a7c15ULL;
-  state += 0x9e3779b97f4a7c15ULL;
-  state = (state ^ (state >> 30)) * 0xbf58476d1ce4e5b9ULL;
-  state = (state ^ (state >> 27)) * 0x94d049bb133111ebULL;
-  const auto value = static_cast<unsigned char>((state ^ (state >> 31)) >> 56);
-  return value == 0xCC ? 0xCD : value;
+  const uint64_t pixel_base =
+      ((static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) |
+       static_cast<uint32_t>(y)) ^
+      (static_cast<uint64_t>(pixel_bytes) << 48);
+  return base_pattern_byte_from_base(pixel_base, byte_index);
 }
 
 inline unsigned char pattern_byte(int32_t x, int32_t y, int32_t pixel_bytes, int32_t b) {
@@ -58,16 +65,66 @@ inline bool seed_geometry_valid(const unsigned char* pixels, std::size_t size,
   return true;
 }
 
+template <int32_t PixelBytes>
+inline void seed_pixels_specialized(unsigned char* pixels, int32_t width,
+                                    int32_t height, int32_t rowbytes) {
+  constexpr uint64_t depth_mask = static_cast<uint64_t>(PixelBytes) << 48;
+  for (int32_t y = 0; y < height; ++y) {
+    unsigned char* row = pixels + static_cast<std::size_t>(y) * rowbytes;
+    const uint64_t y_bits = static_cast<uint32_t>(y);
+    for (int32_t x = 0; x < width; ++x) {
+      unsigned char* pixel = row + static_cast<std::size_t>(x) * PixelBytes;
+      const uint64_t pixel_base =
+          ((static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) | y_bits) ^
+          depth_mask;
+      if constexpr (PixelBytes == 4) {
+        pixel[0] = base_pattern_byte_from_base(pixel_base, 0);
+        pixel[1] = base_pattern_byte_from_base(pixel_base, 1);
+        pixel[2] = base_pattern_byte_from_base(pixel_base, 2);
+        pixel[3] = base_pattern_byte_from_base(pixel_base, 3);
+      } else if constexpr (PixelBytes == 8) {
+        pixel[0] = base_pattern_byte_from_base(pixel_base, 0);
+        pixel[1] = base_pattern_byte_from_base(pixel_base, 1);
+        pixel[2] = base_pattern_byte_from_base(pixel_base, 2);
+        pixel[3] = base_pattern_byte_from_base(pixel_base, 3);
+        pixel[4] = base_pattern_byte_from_base(pixel_base, 4);
+        pixel[5] = base_pattern_byte_from_base(pixel_base, 5);
+        pixel[6] = base_pattern_byte_from_base(pixel_base, 6);
+        pixel[7] = base_pattern_byte_from_base(pixel_base, 7);
+      } else {
+        static_assert(PixelBytes == 16);
+        pixel[0] = base_pattern_byte_from_base(pixel_base, 0);
+        pixel[1] = base_pattern_byte_from_base(pixel_base, 1);
+        pixel[2] = base_pattern_byte_from_base(pixel_base, 2);
+        pixel[3] = 0x3F;
+        pixel[4] = base_pattern_byte_from_base(pixel_base, 4);
+        pixel[5] = base_pattern_byte_from_base(pixel_base, 5);
+        pixel[6] = base_pattern_byte_from_base(pixel_base, 6);
+        pixel[7] = 0x3F;
+        pixel[8] = base_pattern_byte_from_base(pixel_base, 8);
+        pixel[9] = base_pattern_byte_from_base(pixel_base, 9);
+        pixel[10] = base_pattern_byte_from_base(pixel_base, 10);
+        pixel[11] = 0x3F;
+        pixel[12] = base_pattern_byte_from_base(pixel_base, 12);
+        pixel[13] = base_pattern_byte_from_base(pixel_base, 13);
+        pixel[14] = base_pattern_byte_from_base(pixel_base, 14);
+        pixel[15] = 0x3F;
+      }
+    }
+  }
+}
+
 inline bool seed(unsigned char* pixels, std::size_t size, int32_t width,
                  int32_t height, int32_t rowbytes, int32_t pixel_bytes) {
   if (!seed_geometry_valid(pixels, size, width, height, rowbytes, pixel_bytes))
     return false;
-  for (int32_t y = 0; y < height; ++y)
-    for (int32_t x = 0; x < width; ++x)
-      for (int32_t b = 0; b < pixel_bytes; ++b)
-        pixels[static_cast<std::size_t>(y) * rowbytes +
-               static_cast<std::size_t>(x) * pixel_bytes + b] =
-            base_pattern_byte(x, y, pixel_bytes, b);
+  if (pixel_bytes == 4) {
+    seed_pixels_specialized<4>(pixels, width, height, rowbytes);
+  } else if (pixel_bytes == 8) {
+    seed_pixels_specialized<8>(pixels, width, height, rowbytes);
+  } else {
+    seed_pixels_specialized<16>(pixels, width, height, rowbytes);
+  }
   const auto diagnostic_id = aexcompat::memory_fill::allocation_id();
   aexcompat::memory_fill::fill(aexcompat::memory_fill::Output, pixels, size, 0,
       static_cast<std::size_t>(width) * pixel_bytes, height, rowbytes,
