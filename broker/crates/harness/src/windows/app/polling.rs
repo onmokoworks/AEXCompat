@@ -136,6 +136,7 @@ impl HarnessApp {
                 None
             };
         let task_kind = self.task_kind;
+        let was_rendering = self.rendering;
         self.busy = false;
         self.rendering = false;
         if result.diagnostic_eligible || (!result.success && result.identity.is_some()) {
@@ -361,7 +362,13 @@ impl HarnessApp {
                 .as_ref()
                 .and_then(render_diagnostics);
             self.output_image = output;
-            self.preview = Some(ctx.load_texture("output", image, PREVIEW_TEXTURE_OPTIONS));
+            if let Some(existing) = self.preview.as_mut()
+                && existing.size() == image.size
+            {
+                existing.set(image, PREVIEW_TEXTURE_OPTIONS);
+            } else {
+                self.preview = Some(ctx.load_texture("output", image, PREVIEW_TEXTURE_OPTIONS));
+            }
             self.viewer_mode = if self.viewer_mode == 2 && self.input_preview.is_some() {
                 2
             } else {
@@ -369,7 +376,7 @@ impl HarnessApp {
             };
             self.status = "AEX output ready.".into();
             self.refresh_pixel_comparison();
-        } else if result.operation.as_deref() == Some("render_image") {
+        } else if was_rendering || result.operation.as_deref() == Some("render_image") {
             self.output_image = None;
             self.preview = None;
             self.pixel_comparison = None;
