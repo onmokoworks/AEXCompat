@@ -420,6 +420,7 @@ fn effect_chain_poll_displays_final_image_and_failure_clears_preview() {
             success,
             body: serde_json::json!({"passed":success,"stage":"effect_chain_render"}).to_string(),
             output: success.then(|| output.clone()),
+            preview_image: None,
             operation: None,
             identity: None,
             diagnostic_eligible: false,
@@ -454,6 +455,7 @@ fn effect_chain_poll_discards_a_result_for_changed_render_settings() {
         success: true,
         body: serde_json::json!({"passed":true,"pixel_format":"argb32f"}).to_string(),
         output: Some(output.clone()),
+        preview_image: None,
         operation: None,
         identity: None,
         diagnostic_eligible: false,
@@ -879,7 +881,10 @@ fn live_still_primary_reopens_on_same_size_source_change() {
     let input_path = scratch.join("input.png");
     let mut state = LiveSessionState {
         decoded: None,
+        cached_opencl_policy: None,
         open: None,
+        active_auto_gpu_fallback_reason: None,
+        active_auto_gpu_promoted_from: None,
         session_generation: 0,
         pending_close_summary: None,
     };
@@ -901,7 +906,10 @@ fn live_still_primary_reopens_on_same_size_source_change() {
         input_path: input_path.clone(),
         timing: RenderTiming::default(),
         pixel_format: RenderPixelFormat::Argb8,
+        gpu_backend: aexcompat_broker::image_render::RenderGpuBackend::Auto,
+        auto_opencl: false,
         output: scratch.join("first.png"),
+        write_output_png: true,
         respond,
         identity: test_identity(0x11),
         diagnostic_eligible: false,
@@ -915,7 +923,7 @@ fn live_still_primary_reopens_on_same_size_source_change() {
             .save(&input_path)
             .unwrap();
         request.output = scratch.join(format!("frame-{index}.png"));
-        let (body, _) = live_render(&mut state, &request).unwrap();
+        let (body, _, _) = live_render(&mut state, &request).unwrap();
         let report: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(report["passed"], true, "{report}");
         assert!(
@@ -1299,6 +1307,7 @@ fn poll_connects_native_image_result_to_ui_preview_and_failure_state() {
             success: true,
             body: serde_json::json!({ "passed": true }).to_string(),
             output: Some(output.clone()),
+            preview_image: None,
             identity: None,
             operation: Some("render_image".into()),
             diagnostic_eligible: false,
@@ -1328,6 +1337,7 @@ fn poll_connects_native_image_result_to_ui_preview_and_failure_state() {
             })
             .to_string(),
             output: None,
+            preview_image: None,
             identity: None,
             operation: Some("render_image".into()),
             diagnostic_eligible: false,
@@ -1382,6 +1392,7 @@ fn auto_update_render_completion_preserves_compare_view() {
             success: true,
             body: serde_json::json!({ "passed": true }).to_string(),
             output: Some(output),
+            preview_image: None,
             identity: None,
             operation: Some("render_image".into()),
             diagnostic_eligible: false,
@@ -1457,7 +1468,7 @@ fn individual_reset_queues_the_same_supervised_or_live_transition_as_an_edit() {
     assert!(!app.pending_live_render);
     assert_eq!(
         app.live_render_due,
-        Some(now + std::time::Duration::from_millis(500))
+        Some(now + super::app::LIVE_RENDER_DEBOUNCE)
     );
 
     app.pending_parameter_slot = None;
@@ -1468,7 +1479,7 @@ fn individual_reset_queues_the_same_supervised_or_live_transition_as_an_edit() {
     assert!(app.pending_live_render);
     assert_eq!(
         app.live_render_due,
-        Some(now + std::time::Duration::from_millis(500))
+        Some(now + super::app::LIVE_RENDER_DEBOUNCE)
     );
 }
 
@@ -1501,7 +1512,7 @@ fn reset_all_preserves_runtime_ui_state_and_queues_live_render_only_on_change() 
     assert!(app.pending_live_render);
     assert_eq!(
         app.live_render_due,
-        Some(now + std::time::Duration::from_millis(500))
+        Some(now + super::app::LIVE_RENDER_DEBOUNCE)
     );
 
     app.pending_live_render = false;
@@ -1509,6 +1520,40 @@ fn reset_all_preserves_runtime_ui_state_and_queues_live_render_only_on_change() 
     assert!(!app.reset_all_parameters(now));
     assert!(!app.pending_live_render);
     assert_eq!(app.live_render_due, None);
+}
+
+#[test]
+fn poll_loads_in_memory_preview_without_output_png() {
+    let mut app = HarnessApp::new(std::env::temp_dir());
+    let (sender, receiver) = mpsc::channel();
+    let image = egui::ColorImage::new([6, 4], vec![egui::Color32::from_rgb(12, 34, 56); 24]);
+    sender
+        .send(TaskResult {
+            success: true,
+            body: serde_json::json!({
+                "passed": true,
+                "output_transport": "in_memory_rgba8_preview"
+            })
+            .to_string(),
+            output: None,
+            preview_image: Some(image),
+            identity: None,
+            operation: Some("render_image".into()),
+            diagnostic_eligible: false,
+        })
+        .unwrap();
+    app.receiver = Some(receiver);
+    app.busy = true;
+    app.rendering = true;
+    let ctx = egui::Context::default();
+    ctx.begin_pass(Default::default());
+    app.poll(&ctx);
+    let _ = ctx.end_pass();
+    assert!(app.output_image.is_none());
+    assert_eq!(app.preview.as_ref().unwrap().size(), [6, 4]);
+    assert_eq!(app.status, "AEX output ready.");
+    assert!(!app.busy);
+    assert!(!app.rendering);
 }
 
 #[test]
@@ -1717,6 +1762,8 @@ fn resident_session_selection_rejects_unknown_or_unsupported_capabilities() {
         width: 16,
         height: 16,
         pixel_format: aexcompat_broker::image_render::RenderPixelFormat::Argb8,
+        gpu_backend: aexcompat_broker::image_render::RenderGpuBackend::Auto,
+        auto_opencl: false,
         time_step: 1,
         total_time: 1,
         time_scale: 1,
@@ -2728,6 +2775,7 @@ fn poll_user_changed_task(
         success,
         body: report.to_string(),
         output: None,
+        preview_image: None,
         identity: None,
         operation: Some("user_changed_parameter".into()),
         diagnostic_eligible: false,
@@ -2892,6 +2940,7 @@ fn poll_inspect_parameters_task(
         success: true,
         body: report.to_string(),
         output: None,
+        preview_image: None,
         identity: None,
         operation: Some("inspect_parameters".into()),
         diagnostic_eligible: false,

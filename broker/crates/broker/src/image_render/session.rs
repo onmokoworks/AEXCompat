@@ -1430,21 +1430,44 @@ pub struct InteractiveRenderSession {
     frames_errored: u32,
 }
 
+/// Output of one resident-session frame render. `preview_rgba8` carries the
+/// already-converted 8-bit RGBA preview pixels in memory so interactive callers
+/// can upload directly to a GPU texture without a PNG encode/disk/decode
+/// roundtrip (issue #1952).
+#[cfg(windows)]
+pub struct InteractiveRenderOutput {
+    pub report: Value,
+    pub preview_rgba8: Option<(u32, u32, Vec<u8>)>,
+}
+
 #[cfg(windows)]
 impl InteractiveRenderSession {
     pub fn open(request: InteractiveSessionOpen<'_>) -> io::Result<Self> {
-        Self::open_with_source(request, None)
+        Self::open_with_source(request, None, RenderGpuBackend::Auto, None)
     }
 
     /// Open a static image source. Smart temporal checkouts read these owned
     /// pixels; changing the primary pixels requires opening a new session.
     pub fn open_still(request: InteractiveSessionOpen<'_>, rgba: &[u8]) -> io::Result<Self> {
-        Self::open_with_source(request, Some(rgba))
+        Self::open_with_source(request, Some(rgba), RenderGpuBackend::Auto, None)
+    }
+
+    /// Open a static image source with an explicit GPU backend and optional
+    /// session-bound authenticated GPU runtime policy (issue #1952).
+    pub fn open_still_with_gpu(
+        request: InteractiveSessionOpen<'_>,
+        rgba: &[u8],
+        gpu_backend: RenderGpuBackend,
+        gpu_runtime_policy: Option<GpuRuntimePolicyInput<'_>>,
+    ) -> io::Result<Self> {
+        Self::open_with_source(request, Some(rgba), gpu_backend, gpu_runtime_policy)
     }
 
     fn open_with_source(
         request: InteractiveSessionOpen<'_>,
         rgba: Option<&[u8]>,
+        gpu_backend: RenderGpuBackend,
+        gpu_runtime_policy: Option<GpuRuntimePolicyInput<'_>>,
     ) -> io::Result<Self> {
         let layers = rgba
             .filter(|_| request.selection.path.is_smart())
@@ -1483,9 +1506,9 @@ impl InteractiveRenderSession {
                 conformance_render_settings: None,
                 layers: &layers,
                 smart: request.selection.path.is_smart(),
-                gpu_backend: RenderGpuBackend::Auto,
-                gpu_runtime_policy: None,
-                dependencies: request.dependencies,
+                gpu_backend,
+                gpu_runtime_policy,
+                dependencies: Vec::new(),
                 companions: Vec::new(),
                 dependency_search_dirs,
                 width: request.width,
@@ -1543,19 +1566,35 @@ impl InteractiveRenderSession {
         parameters: Option<&[InteractiveParameter]>,
         output_path: &Path,
     ) -> io::Result<Value> {
+        self.render_preview(rgba, current_time, parameters, Some(output_path))
+            .map(|output| output.report)
+    }
+
+    /// Renders one frame at `current_time`, returning the already-converted
+    /// 8-bit RGBA preview pixels in memory. When `output_path` is `None` (live
+    /// preview), no PNG or raw sidecar is encoded or written to disk.
+    pub fn render_preview(
+        &mut self,
+        rgba: &[u8],
+        current_time: i32,
+        parameters: Option<&[InteractiveParameter]>,
+        output_path: Option<&Path>,
+    ) -> io::Result<InteractiveRenderOutput> {
         use crate::render_session::FrameStatus;
         // The one-shot transport refuses to overwrite an existing output or
         // depth-preserving sidecar; the resident path enforces the same guard
         // before dispatching the frame.
-        let preserved_probe = self
-            .pixel_format
-            .raw_extension()
-            .map(|extension| output_path.with_extension(extension));
-        if output_path.exists() || preserved_probe.as_ref().is_some_and(|path| path.exists()) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "render output already exists",
-            ));
+        if let Some(output_path) = output_path {
+            let preserved_probe = self
+                .pixel_format
+                .raw_extension()
+                .map(|extension| output_path.with_extension(extension));
+            if output_path.exists() || preserved_probe.as_ref().is_some_and(|path| path.exists()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "render output already exists",
+                ));
+            }
         }
         let started = Instant::now();
         let frame_index = self.frame_serial;
@@ -1586,27 +1625,47 @@ impl InteractiveRenderSession {
             } => {
                 self.frame_serial += 1;
                 self.frames_ok += 1;
-                let preserved = self
-                    .pixel_format
-                    .raw_extension()
-                    .map(|extension| output_path.with_extension(extension));
-                if let Some(parent) = output_path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                if let Some(raw_path) = &preserved {
-                    OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(raw_path)?
-                        .write_all(&pixels)?;
-                }
                 let preview = native_rgba_to_preview(&pixels, self.pixel_format)?;
-                // The frame's actual (possibly shrunk) dimensions (#261).
-                let image = image::RgbaImage::from_raw(frame_width, frame_height, preview)
-                    .ok_or_else(|| invalid("session output dimensions are invalid"))?;
-                image
-                    .save_with_format(output_path, ImageFormat::Png)
-                    .map_err(|error| invalid(format!("output PNG save failed: {error}")))?;
+                let expected_preview_len = (frame_width as usize)
+                    .checked_mul(frame_height as usize)
+                    .and_then(|count| count.checked_mul(4))
+                    .ok_or_else(|| invalid("session output dimensions overflow"))?;
+                if preview.len() != expected_preview_len {
+                    return Err(invalid("session output dimensions are invalid"));
+                }
+                let preserved = if let Some(output_path) = output_path {
+                    let preserved = self
+                        .pixel_format
+                        .raw_extension()
+                        .map(|extension| output_path.with_extension(extension));
+                    if let Some(parent) = output_path.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    if let Some(raw_path) = &preserved {
+                        OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(raw_path)?
+                            .write_all(&pixels)?;
+                    }
+                    // The frame's actual (possibly shrunk) dimensions (#261).
+                    let image =
+                        image::RgbaImage::from_raw(frame_width, frame_height, preview.clone())
+                            .ok_or_else(|| invalid("session output dimensions are invalid"))?;
+                    image
+                        .save_with_format(output_path, ImageFormat::Png)
+                        .map_err(|error| invalid(format!("output PNG save failed: {error}")))?;
+                    preserved
+                } else {
+                    None
+                };
+                let output_transport = if output_path.is_none() {
+                    "in_memory_rgba8_preview"
+                } else if self.pixel_format == RenderPixelFormat::Argb8 {
+                    "rgba8_png"
+                } else {
+                    "native_raw+rgba8_png_preview"
+                };
                 let mut report = json!({
                     "schema_version": 1,
                     "stage": "interactive_image_render",
@@ -1623,11 +1682,7 @@ impl InteractiveRenderSession {
                     "primary_input_temporal_model": self.session.primary_input_temporal_model(),
                     // Deep formats ship the depth-preserving raw next to an
                     // 8-bit preview PNG, matching the one-shot contract.
-                    "output_transport": if self.pixel_format == RenderPixelFormat::Argb8 {
-                        "rgba8_png"
-                    } else {
-                        "native_raw+rgba8_png_preview"
-                    },
+                    "output_transport": output_transport,
                     "output_png": output_path,
                     "output_raw": preserved,
                     "current_time": current_time,
@@ -1656,7 +1711,10 @@ impl InteractiveRenderSession {
                     self.pixel_format,
                 );
                 annotate_interactive_selection(&mut report, self.selection);
-                Ok(report)
+                Ok(InteractiveRenderOutput {
+                    report,
+                    preview_rgba8: Some((frame_width, frame_height, preview)),
+                })
             }
             FrameStatus::FrameError {
                 render_error,
@@ -1691,7 +1749,10 @@ impl InteractiveRenderSession {
                     "passed": false,
                 });
                 annotate_interactive_selection(&mut report, self.selection);
-                Ok(report)
+                Ok(InteractiveRenderOutput {
+                    report,
+                    preview_rgba8: None,
+                })
             }
             FrameStatus::SmartOutputUntouched => {
                 self.frames_errored += 1;
@@ -1718,7 +1779,10 @@ impl InteractiveRenderSession {
                     "passed": false,
                 });
                 annotate_interactive_selection(&mut report, self.selection);
-                Ok(report)
+                Ok(InteractiveRenderOutput {
+                    report,
+                    preview_rgba8: None,
+                })
             }
         }
     }

@@ -145,6 +145,7 @@ pub(super) fn receive_task_result(receiver: &Receiver<TaskResult>) -> Option<Tas
             })
             .to_string(),
             output: None,
+            preview_image: None,
             identity: None,
             operation: None,
             diagnostic_eligible: false,

@@ -101,7 +101,7 @@ pub use session::{
     RENDER_SESSION_WRAPPER_RENDERS, annotate_interactive_selection,
 };
 #[cfg(windows)]
-pub use session::{InteractiveRenderSession, InteractiveSessionOpen};
+pub use session::{InteractiveRenderOutput, InteractiveRenderSession, InteractiveSessionOpen};
 pub use transport_policy::{
     FRAME_DEADLINE_ENV, MAX_FRAME_DEADLINE_MS, MIN_FRAME_DEADLINE_MS,
     PF_OUTFLAG2_SUPPORTS_SMART_RENDER, PreparedGpuRuntimePolicy, decode_bounded_image,
