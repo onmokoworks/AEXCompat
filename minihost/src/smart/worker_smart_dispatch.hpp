@@ -27,6 +27,7 @@ struct Request {
   render_safety::OutputPixelBuffer* guarded{};
   unsigned char** destination{};
   int32_t dispatch_pixel_format{};
+  smart_execution::SessionGpuDevice* session_gpu{};
 };
 
 struct Hooks {
@@ -96,6 +97,10 @@ bool verify_video_frame_memory_fill();
 /// SMART_RENDER 512/516 is worth one retry through that route at any depth
 /// (issues #1271 and #1272).
 bool pr_gpu_filter_route_available();
+
+void teardown_session_gpu_device(smart_execution::SessionGpuDevice& device,
+                                 int32_t* setdown_error = nullptr,
+                                 uint32_t* setdown_exception_code = nullptr);
 
 bool dispatch(const Request&, const Hooks&, smart_execution::Result&, State&);
 

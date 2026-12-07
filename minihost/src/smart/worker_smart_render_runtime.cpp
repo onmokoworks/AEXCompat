@@ -38,7 +38,8 @@ bool execute(const Request& request, const Hooks& hooks,
           {request.entry, request.input, request.output, request.plan,
            request.parameters, request.input_world, request.output_world,
            request.formats, request.guarded, request.destination,
-           request.dispatch_pixel_format},
+           request.dispatch_pixel_format,
+           request.session ? request.session->gpu_device : nullptr},
           hooks.dispatch, result, dispatch_state))
     return false;
 

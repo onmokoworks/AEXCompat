@@ -283,7 +283,11 @@ impl HarnessApp {
             Ok(preview) => {
                 self.reference_image = Some(path);
                 self.reference_preview = Some(preview);
-                self.refresh_pixel_comparison();
+                if self.preview.is_some() && self.output_image.is_none() && !self.busy {
+                    self.quick_render();
+                } else {
+                    self.refresh_pixel_comparison();
+                }
                 self.status = "AE reference image loaded.".into();
             }
             Err(error) => {

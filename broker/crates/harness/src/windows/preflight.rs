@@ -434,6 +434,7 @@ pub(super) struct TaskResult {
     pub(super) success: bool,
     pub(super) body: String,
     pub(super) output: Option<PathBuf>,
+    pub(super) preview_image: Option<eframe::egui::ColorImage>,
     pub(super) identity: Option<DispatchIdentity>,
     pub(super) operation: Option<String>,
     pub(super) diagnostic_eligible: bool,

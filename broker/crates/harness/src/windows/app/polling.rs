@@ -18,6 +18,9 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+pub(in crate::windows) const LIVE_RENDER_DEBOUNCE: std::time::Duration =
+    std::time::Duration::from_millis(60);
+
 impl HarnessApp {
     pub(in crate::windows) fn queue_parameter_transition(
         &mut self,
@@ -27,10 +30,10 @@ impl HarnessApp {
     ) {
         if supervised {
             self.pending_parameter_slot = Some(slot);
-            self.live_render_due = Some(now + std::time::Duration::from_millis(500));
+            self.live_render_due = Some(now + LIVE_RENDER_DEBOUNCE);
         } else if self.live_render {
             self.pending_live_render = true;
-            self.live_render_due = Some(now + std::time::Duration::from_millis(500));
+            self.live_render_due = Some(now + LIVE_RENDER_DEBOUNCE);
         }
     }
 
@@ -41,9 +44,7 @@ impl HarnessApp {
         self.clear_render_output();
         self.pending_parameter_slot = None;
         self.pending_live_render = self.live_render;
-        self.live_render_due = self
-            .live_render
-            .then(|| now + std::time::Duration::from_millis(500));
+        self.live_render_due = self.live_render.then(|| now + LIVE_RENDER_DEBOUNCE);
         true
     }
 
@@ -52,7 +53,7 @@ impl HarnessApp {
             return;
         };
         if self.busy || Instant::now() < due {
-            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
             return;
         }
         self.live_render_due = None;
@@ -69,7 +70,7 @@ impl HarnessApp {
         let result = self.receiver.as_ref().and_then(receive_task_result);
         let Some(mut result) = result else {
             if self.busy {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
             return;
         };
@@ -105,19 +106,28 @@ impl HarnessApp {
                 );
             }
         }
-        let prepared_preview = match prepare_render_preview(
-            result.success,
-            result.operation.as_deref(),
-            result.output.as_deref(),
-        ) {
-            Ok(preview) => preview,
-            Err(error) => {
-                result.success = false;
-                result.output = None;
-                result.body = report_ui_output_failure(&result.body, &error);
+        let prepared_preview: Option<(Option<std::path::PathBuf>, egui::ColorImage)> =
+            if result.success && result.operation.as_deref() == Some("render_image") {
+                if let Some(image) = result.preview_image.take() {
+                    Some((result.output.clone(), image))
+                } else {
+                    match prepare_render_preview(
+                        result.success,
+                        result.operation.as_deref(),
+                        result.output.as_deref(),
+                    ) {
+                        Ok(preview) => preview.map(|(path, image)| (Some(path), image)),
+                        Err(error) => {
+                            result.success = false;
+                            result.output = None;
+                            result.body = report_ui_output_failure(&result.body, &error);
+                            None
+                        }
+                    }
+                }
+            } else {
                 None
-            }
-        };
+            };
         let task_kind = self.task_kind;
         self.busy = false;
         self.rendering = false;
@@ -322,7 +332,7 @@ impl HarnessApp {
                 .ok()
                 .as_ref()
                 .and_then(render_diagnostics);
-            self.output_image = Some(output.clone());
+            self.output_image = output;
             self.preview = Some(ctx.load_texture("output", image, PREVIEW_TEXTURE_OPTIONS));
             self.viewer_mode = if self.viewer_mode == 2 && self.input_preview.is_some() {
                 2

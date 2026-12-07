@@ -583,7 +583,8 @@ void run_session_frame_loop(
     uint32_t advertised_out_flags, uint32_t advertised_out_flags2,
     const std::vector<ExternalLayerInput>* external_layers, FrameFn&& render_frame,
     const aexcompat::worker_render_session::SwapPluginHook* swap_hook = nullptr,
-    bool audio_passthrough = false, bool require_smart = false) {
+    bool audio_passthrough = false, bool require_smart = false,
+    const std::function<int32_t()>& before_sequence_setdown = {}) {
   using aexcompat::strict_json::JsonValue;
   using aexcompat::strict_json::StrictJsonParser;
   using aexcompat::strict_json::json_exact_keys;
@@ -880,6 +881,9 @@ void run_session_frame_loop(
       // (issue #707).
       aexcompat::worker_runtime::reset_selector_return_message();
       // 1. SEQUENCE_SETDOWN when a sequence is up (design §4.1 step 1).
+      if (before_sequence_setdown) {
+        (void)before_sequence_setdown();
+      }
       if (sequence_started) {
         const int32_t sequence_setdown_error = invoke_sequence_selector(
             entry, kSequenceSetdown, input.data(), output.data());
@@ -993,7 +997,10 @@ void run_session_frame_loop(
     const auto finish_case = [&]() {
       if (!case_active) return case_clean;
       case_active = false;
-      if (sequence_started) {
+      if (before_sequence_setdown) {
+    before_sequence_setdown();
+  }
+  if (sequence_started) {
         const int32_t error = invoke_sequence_selector(
             entry, kSequenceSetdown, input.data(), output.data());
         if (outcome.setdown_error <= 0) outcome.setdown_error = error;
@@ -1597,16 +1604,22 @@ void run_session_frame_loop(
       break;
     }
   }
+  int32_t pre_setdown_error = 0;
+  if (before_sequence_setdown) {
+    pre_setdown_error = before_sequence_setdown();
+  }
   if (sequence_started) {
-    outcome.setdown_error =
+    const int32_t sequence_setdown_error =
         invoke_sequence_selector(entry, kSequenceSetdown, input.data(), output.data());
+    outcome.setdown_error =
+        sequence_setdown_error != 0 ? sequence_setdown_error : pre_setdown_error;
     write<void*>(input, kInSequenceData, nullptr);
   } else if (!sequence_attempted) {
     // No frame ever reached rendering, so there is no sequence to tear
     // down; an empty session is vacuously clean. (An attempted-but-failed
     // setup keeps its error and the missing setdown fails the session.)
     outcome.setup_error = 0;
-    outcome.setdown_error = 0;
+    outcome.setdown_error = pre_setdown_error;
   }
   aexcompat::pf_ae_channel::reclaim_layer_channels();
   deactivate_external_aux();
@@ -1731,6 +1744,19 @@ SmartRenderSessionOutcome run_smart_render_session(
   constexpr std::size_t kMaxTemporalHistoryFrames = 64;
   std::vector<ExternalLayerInput> temporal_layers;
   std::size_t temporal_bytes = 0;
+  worker_runtime::smart_execution::SessionGpuDevice session_gpu{};
+  struct SessionGpuGuard {
+    worker_runtime::smart_execution::SessionGpuDevice& device;
+    SmartRenderSessionOutcome& outcome;
+    int32_t teardown() {
+      if (!device.active) return 0;
+      worker_runtime::smart_dispatch::teardown_session_gpu_device(
+          device, &outcome.last.gpu_setdown_error,
+          &outcome.last.gpu_setdown_exception_code);
+      return outcome.last.gpu_setdown_error;
+    }
+    ~SessionGpuGuard() { (void)teardown(); }
+  } session_gpu_guard{session_gpu, outcome};
   const auto trim_temporal_history = [&]() {
     // A GPU-required retry may promote an ARGB8 dispatch to a float32 world
     // inside smart_render_once. Budget the largest supported host pixel even
@@ -1782,11 +1808,14 @@ SmartRenderSessionOutcome run_smart_render_session(
         const auto* available_layers = temporal_layers.empty()
             ? nullptr : &temporal_layers;
         SessionFrameOutput frame;
-        worker_runtime::smart_execution::SessionFrame session_frame{&captured};
+        auto* frame_gpu = fresh_case ? nullptr : &session_gpu;
+        worker_runtime::smart_execution::SessionFrame session_frame{
+            &captured, false, true, frame_gpu};
         // A retry below renders into its own SessionFrame; `verdict` always
         // names the frame that produced `frame_result`, so the guard verdict
         // read at the end is the one from the pass whose pixels are reported.
-        worker_runtime::smart_execution::SessionFrame retry_frame{&captured};
+        worker_runtime::smart_execution::SessionFrame retry_frame{
+            &captured, false, true, frame_gpu};
         const worker_runtime::smart_execution::SessionFrame* verdict = &session_frame;
         uint32_t render_attempts = 0;
         const auto render_attempt = [&](worker_runtime::smart_execution::SessionFrame* attempt_frame) {
@@ -1819,7 +1848,8 @@ SmartRenderSessionOutcome run_smart_render_session(
             !worker_runtime::smart_setup::force_gpu_retry_requested()) {
           const worker_runtime::smart_setup::ForceGpuRetryScope force_gpu;
           captured.clear();
-          retry_frame = worker_runtime::smart_execution::SessionFrame{&captured};
+          retry_frame = worker_runtime::smart_execution::SessionFrame{
+              &captured, false, true, nullptr};
           verdict = &retry_frame;
           frame_result = render_attempt(&retry_frame);
         }
@@ -1862,7 +1892,8 @@ SmartRenderSessionOutcome run_smart_render_session(
           const worker_runtime::smart_setup::ForcePrGpuRetryScope force_pr_gpu(
               frame_result.selector_error);
           captured.clear();
-          retry_frame = worker_runtime::smart_execution::SessionFrame{&captured};
+          retry_frame = worker_runtime::smart_execution::SessionFrame{
+              &captured, false, true, frame_gpu};
           verdict = &retry_frame;
           frame_result = render_attempt(&retry_frame);
         }
@@ -1986,7 +2017,7 @@ SmartRenderSessionOutcome run_smart_render_session(
         return frame;
       },
       // Smart sessions are out of cluster-swap scope (design §1): no hook.
-      nullptr, false, true);
+      nullptr, false, true, [&] { return session_gpu_guard.teardown(); });
   return outcome;
 }
 

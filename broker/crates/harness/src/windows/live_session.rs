@@ -113,6 +113,8 @@ pub(super) struct LiveSessionKey {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) pixel_format: aexcompat_broker::image_render::RenderPixelFormat,
+    pub(super) gpu_backend: aexcompat_broker::image_render::RenderGpuBackend,
+    pub(super) auto_opencl: bool,
     pub(super) time_step: i32,
     pub(super) total_time: i32,
     pub(super) time_scale: u32,
@@ -155,7 +157,10 @@ pub(super) struct LiveRenderRequest {
     pub(super) input_path: PathBuf,
     pub(super) timing: aexcompat_broker::image_render::RenderTiming,
     pub(super) pixel_format: aexcompat_broker::image_render::RenderPixelFormat,
+    pub(super) gpu_backend: aexcompat_broker::image_render::RenderGpuBackend,
+    pub(super) auto_opencl: bool,
     pub(super) output: PathBuf,
+    pub(super) write_output_png: bool,
     pub(super) respond: mpsc::Sender<TaskResult>,
     pub(super) identity: DispatchIdentity,
     pub(super) diagnostic_eligible: bool,
@@ -183,16 +188,26 @@ pub(super) struct DecodedInput {
     rgba: std::sync::Arc<Vec<u8>>,
 }
 
+#[cfg(windows)]
+pub(super) struct CachedOpenClPolicy {
+    plugin_sha256: String,
+    dependency_identities: Vec<String>,
+    prepared: aexcompat_broker::image_render::PreparedGpuRuntimePolicy,
+}
+
 /// State owned by the GUI's single background session thread (issue #107
 /// design: one async session thread inside the GUI process drives the
 /// out-of-process resident worker; the UI thread never blocks on it).
 #[cfg(windows)]
 pub(super) struct LiveSessionState {
     pub(super) decoded: Option<DecodedInput>,
+    pub(super) cached_opencl_policy: Option<CachedOpenClPolicy>,
     pub(super) open: Option<(
         LiveSessionKey,
         aexcompat_broker::image_render::InteractiveRenderSession,
     )>,
+    pub(super) active_auto_gpu_fallback_reason: Option<String>,
+    pub(super) active_auto_gpu_promoted_from: Option<&'static str>,
     /// Counts session opens; each reopen means temporal state restarted.
     pub(super) session_generation: u64,
     /// Unclean close summary of the previous session, surfaced in the next
@@ -203,12 +218,50 @@ pub(super) struct LiveSessionState {
 #[cfg(windows)]
 impl LiveSessionState {
     pub(super) fn close_current(&mut self) {
+        self.active_auto_gpu_fallback_reason = None;
+        self.active_auto_gpu_promoted_from = None;
         if let Some((_, session)) = self.open.take() {
             let summary = session.close();
             if summary.get("session_clean") != Some(&serde_json::json!(true)) {
                 self.pending_close_summary = Some(summary);
             }
         }
+    }
+
+    fn ensure_opencl_policy(
+        &mut self,
+        repository: &Path,
+        plugin_path: &Path,
+        plugin_sha256: &str,
+        dependencies: &[aexcompat_broker::secure_image_dispatch::ApprovedImageArtifact],
+        dependency_identities: &[String],
+    ) -> std::io::Result<&aexcompat_broker::image_render::PreparedGpuRuntimePolicy> {
+        let reuse = self.cached_opencl_policy.as_ref().is_some_and(|cached| {
+            cached.plugin_sha256 == plugin_sha256
+                && cached.dependency_identities == dependency_identities
+        });
+        if !reuse {
+            let policy =
+                aexcompat_broker::gpu_runtime_policy_generator::generate_opencl_runtime_policy()?;
+            let prepared = aexcompat_broker::image_render::prepare_gpu_runtime_policy(
+                repository,
+                plugin_path,
+                plugin_sha256,
+                aexcompat_broker::image_render::RenderGpuBackend::OpenCl,
+                policy,
+                dependencies.to_vec(),
+            )?;
+            self.cached_opencl_policy = Some(CachedOpenClPolicy {
+                plugin_sha256: plugin_sha256.to_owned(),
+                dependency_identities: dependency_identities.to_vec(),
+                prepared,
+            });
+        }
+        Ok(&self
+            .cached_opencl_policy
+            .as_ref()
+            .expect("OpenCL policy just cached")
+            .prepared)
     }
 
     fn decode_input(&mut self, path: &Path) -> Result<&DecodedInput, String> {
@@ -262,8 +315,10 @@ impl LiveSessionState {
 pub(super) fn live_render(
     state: &mut LiveSessionState,
     request: &LiveRenderRequest,
-) -> Result<(String, Option<PathBuf>), String> {
-    use aexcompat_broker::image_render::{InteractiveRenderSession, InteractiveSessionOpen};
+) -> Result<(String, Option<PathBuf>, Option<eframe::egui::ColorImage>), String> {
+    use aexcompat_broker::image_render::{
+        InteractiveRenderSession, InteractiveSessionOpen, RenderGpuBackend, RenderPixelFormat,
+    };
 
     let (width, height, rgba, input_content_sha256) = {
         let decoded = state.decode_input(&request.input_path)?;
@@ -274,32 +329,35 @@ pub(super) fn live_render(
             decoded.content_sha256,
         )
     };
+    let dependency_identities: Vec<String> = request
+        .dependencies
+        .iter()
+        .map(|artifact| {
+            let basename = artifact
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let hash: String = artifact
+                .expected_sha256
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            format!("{basename}:{}:{hash}", artifact.expected_size)
+        })
+        .collect();
     let key = LiveSessionKey {
         plugin_sha256: request.plugin_sha256.clone(),
         input_content_sha256,
-        dependency_identities: request
-            .dependencies
-            .iter()
-            .map(|artifact| {
-                let basename = artifact
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let hash: String = artifact
-                    .expected_sha256
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect();
-                format!("{basename}:{}:{hash}", artifact.expected_size)
-            })
-            .collect(),
+        dependency_identities: dependency_identities.clone(),
         dependency_search_dirs: request.dependency_search_dirs.clone(),
         parameter_signature: parameter_structure_signature(&request.parameters),
         selection: request.selection,
         width,
         height,
         pixel_format: request.pixel_format,
+        gpu_backend: request.gpu_backend,
+        auto_opencl: request.auto_opencl,
         time_step: request.timing.time_step,
         total_time: request.timing.total_time,
         time_scale: request.timing.time_scale,
@@ -311,38 +369,43 @@ pub(super) fn live_render(
     {
         state.close_current();
     }
-    let one_shot = |reason: String| -> Result<(String, Option<PathBuf>), String> {
+    let wants_opencl = request.selection.path.is_smart()
+        && (request.gpu_backend == RenderGpuBackend::OpenCl || request.auto_opencl);
+    let one_shot = |reason: String| -> Result<
+        (String, Option<PathBuf>, Option<eframe::egui::ColorImage>),
+        String,
+    > {
         let mut report =
-            crate::worker_backend::render_experimental_image_with_approved_dependencies_and_search_dirs(
-                &request.repository,
-                &request.plugin_path,
-                &request.plugin_sha256,
-                &request.input_path,
-                &request.output,
-                &request.parameters,
-                request.timing,
-                request.selection.path.is_smart(),
-                request.pixel_format,
-                None,
-                None,
-                aexcompat_broker::image_render::RenderGpuBackend::Auto,
-                request.dependencies.clone(),
-                request.dependency_search_dirs.clone(),
-                false,
-            )
-            .map_err(|error| {
-                interactive_selection_failure(
-                    request.selection,
-                    format!("{error} (after resident session fallback: {reason})"),
+                crate::worker_backend::render_experimental_image_with_approved_dependencies_and_search_dirs(
+                    &request.repository,
+                    &request.plugin_path,
+                    &request.plugin_sha256,
+                    &request.input_path,
+                    &request.output,
+                    &request.parameters,
+                    request.timing,
+                    request.selection.path.is_smart(),
+                    request.pixel_format,
+                    None,
+                    None,
+                    RenderGpuBackend::Cpu,
+                    request.dependencies.clone(),
+                    request.dependency_search_dirs.clone(),
+                    false,
                 )
-            })?;
+                .map_err(|error| {
+                    interactive_selection_failure(
+                        request.selection,
+                        format!("{error} (after resident session fallback: {reason})"),
+                    )
+                })?;
         aexcompat_broker::image_render::annotate_interactive_selection(
             &mut report,
             request.selection,
         );
         report["resident_session_fallback"] = serde_json::json!(reason);
         let body = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
-        Ok((body, Some(request.output.clone())))
+        Ok((body, Some(request.output.clone()), None))
     };
     if state.open.is_none() {
         // Per-frame watchdog deadline for resident-session renders: the same
@@ -351,27 +414,86 @@ pub(super) fn live_render(
         // instead of falling back to the default.
         let timeout_ms = aexcompat_broker::image_render::interactive_frame_deadline_ms()
             .map_err(|error| error.to_string())?;
-        let opened = InteractiveRenderSession::open_still(
-            InteractiveSessionOpen {
-                repository: &request.repository,
-                plugin_id: "experimental",
-                plugin_path: &request.plugin_path,
-                plugin_sha256: &request.plugin_sha256,
-                parameters: (!request.parameters.is_empty())
-                    .then_some(request.parameters.as_slice()),
-                selection: request.selection,
-                dependencies: request.dependencies.clone(),
-                dependency_search_dirs: request.dependency_search_dirs.clone(),
-                width,
-                height,
-                pixel_format: request.pixel_format,
-                time_step: request.timing.time_step,
-                total_time: request.timing.total_time,
-                time_scale: request.timing.time_scale,
-                timeout_ms,
-            },
-            &rgba,
-        );
+        let make_open_request = |pixel_format| InteractiveSessionOpen {
+            repository: &request.repository,
+            plugin_id: "experimental",
+            plugin_path: &request.plugin_path,
+            plugin_sha256: &request.plugin_sha256,
+            parameters: (!request.parameters.is_empty()).then_some(request.parameters.as_slice()),
+            selection: request.selection,
+            dependencies: request.dependencies.clone(),
+            dependency_search_dirs: request.dependency_search_dirs.clone(),
+            width,
+            height,
+            pixel_format,
+            time_step: request.timing.time_step,
+            total_time: request.timing.total_time,
+            time_scale: request.timing.time_scale,
+            timeout_ms,
+        };
+        let opened: std::io::Result<InteractiveRenderSession> = if wants_opencl {
+            let opencl_result = state
+                .ensure_opencl_policy(
+                    &request.repository,
+                    &request.plugin_path,
+                    &request.plugin_sha256,
+                    &request.dependencies,
+                    &dependency_identities,
+                )
+                .and_then(|prepared| {
+                    InteractiveRenderSession::open_still_with_gpu(
+                        make_open_request(RenderPixelFormat::Argb32f),
+                        &rgba,
+                        RenderGpuBackend::OpenCl,
+                        Some(prepared.as_input()),
+                    )
+                });
+            match opencl_result {
+                Ok(session) => {
+                    state.active_auto_gpu_fallback_reason = None;
+                    state.active_auto_gpu_promoted_from = if request.auto_opencl {
+                        match request.pixel_format {
+                            RenderPixelFormat::Argb8 => Some("argb8"),
+                            RenderPixelFormat::Argb16 => Some("argb16"),
+                            RenderPixelFormat::Argb32f => None,
+                        }
+                    } else {
+                        None
+                    };
+                    Ok(session)
+                }
+                Err(opencl_error)
+                    if request.auto_opencl
+                        && super::app::should_fallback_auto_opencl_error(&opencl_error) =>
+                {
+                    state.active_auto_gpu_fallback_reason = Some(opencl_error.to_string());
+                    state.active_auto_gpu_promoted_from = None;
+                    InteractiveRenderSession::open_still_with_gpu(
+                        make_open_request(request.pixel_format),
+                        &rgba,
+                        RenderGpuBackend::Cpu,
+                        None,
+                    )
+                    .map_err(|cpu_error| {
+                        std::io::Error::new(
+                            cpu_error.kind(),
+                            format!("{cpu_error} (after auto-OpenCL fallback: {opencl_error})"),
+                        )
+                    })
+                }
+                Err(opencl_error) => {
+                    // Explicit OpenCL or non-fallbackable auto-OpenCL error fails closed.
+                    return Err(interactive_selection_failure(
+                        request.selection,
+                        opencl_error.to_string(),
+                    ));
+                }
+            }
+        } else {
+            state.active_auto_gpu_fallback_reason = None;
+            state.active_auto_gpu_promoted_from = None;
+            InteractiveRenderSession::open_still(make_open_request(request.pixel_format), &rgba)
+        };
         match opened {
             Ok(session) => {
                 state.session_generation += 1;
@@ -382,22 +504,81 @@ pub(super) fn live_render(
     }
     let (_, session) = state.open.as_mut().expect("session just ensured");
     let parameters = (!request.parameters.is_empty()).then_some(request.parameters.as_slice());
-    match session.render(
-        &rgba,
-        request.timing.current_time,
-        parameters,
-        &request.output,
-    ) {
-        Ok(mut report) => {
+    let output_path = request.write_output_png.then_some(request.output.as_path());
+    match session.render_preview(&rgba, request.timing.current_time, parameters, output_path) {
+        Ok(rendered) => {
+            let mut report = rendered.report;
             report["resident_session"]["session_generation"] =
                 serde_json::json!(state.session_generation);
+            if let Some(promoted) = state.active_auto_gpu_promoted_from
+                && let Some(object) = report.as_object_mut()
+            {
+                object.insert(
+                    "auto_gpu_promoted_from_pixel_format".into(),
+                    serde_json::json!(promoted),
+                );
+            }
+            if let Some(reason) = state.active_auto_gpu_fallback_reason.as_ref()
+                && let Some(object) = report.as_object_mut()
+            {
+                object.insert("auto_gpu_fallback_reason".into(), serde_json::json!(reason));
+            }
             if let Some(summary) = state.pending_close_summary.take() {
                 report["previous_session_close"] = summary;
             }
             let passed = report.get("passed") == Some(&serde_json::json!(true));
             let body = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
             if passed {
-                Ok((body, Some(request.output.clone())))
+                let preview_image = rendered.preview_rgba8.map(|(w, h, pixels)| {
+                    eframe::egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &pixels,
+                    )
+                });
+                let published_output = request.write_output_png.then(|| request.output.clone());
+                Ok((body, published_output, preview_image))
+            } else if request.auto_opencl
+                && state.active_auto_gpu_fallback_reason.is_none()
+                && report["resident_session"]["frame_index"] == serde_json::json!(0)
+            {
+                // Frame 0 on an auto-promoted OpenCL session failed at the plug-in/GPU
+                // layer; close the GPU session and retry once on CPU so non-OpenCL
+                // plug-ins degrade cleanly.
+                state.close_current();
+                let cpu_request = LiveRenderRequest {
+                    repository: request.repository.clone(),
+                    plugin_path: request.plugin_path.clone(),
+                    plugin_sha256: request.plugin_sha256.clone(),
+                    dependencies: request.dependencies.clone(),
+                    dependency_search_dirs: request.dependency_search_dirs.clone(),
+                    parameters: request.parameters.clone(),
+                    selection: request.selection,
+                    input_path: request.input_path.clone(),
+                    timing: request.timing,
+                    pixel_format: request.pixel_format,
+                    gpu_backend: RenderGpuBackend::Cpu,
+                    auto_opencl: false,
+                    output: request.output.clone(),
+                    write_output_png: request.write_output_png,
+                    respond: request.respond.clone(),
+                    identity: request.identity.clone(),
+                    diagnostic_eligible: request.diagnostic_eligible,
+                };
+                let (mut cpu_body, cpu_output, cpu_preview) = live_render(state, &cpu_request)?;
+                let reason = "auto-OpenCL frame 0 failed; retried on CPU";
+                if let Some((open_key, _)) = state.open.as_mut() {
+                    *open_key = key;
+                }
+                state.active_auto_gpu_fallback_reason = Some(reason.into());
+                if let Ok(mut cpu_report) = serde_json::from_str::<serde_json::Value>(&cpu_body)
+                    && let Some(object) = cpu_report.as_object_mut()
+                {
+                    object.insert("auto_gpu_fallback_reason".into(), serde_json::json!(reason));
+                    if let Ok(pretty) = serde_json::to_string_pretty(&cpu_report) {
+                        cpu_body = pretty;
+                    }
+                }
+                Ok((cpu_body, cpu_output, cpu_preview))
             } else {
                 // Frame-local compatibility error: the session stays open and
                 // the failure reports like a one-shot render failure.
@@ -418,9 +599,18 @@ pub(super) fn live_render(
                     request.selection,
                     format!("session invalidated: {error}"),
                 ))
-            } else if invalidation.is_some() {
+            } else if invalidation.is_some() && !wants_opencl {
                 state.close_current();
                 one_shot(format!("session invalidated: {error}"))
+            } else if invalidation.is_some() && request.auto_opencl {
+                state.close_current();
+                one_shot(format!("OpenCL session invalidated: {error}"))
+            } else if invalidation.is_some() {
+                state.close_current();
+                Err(interactive_selection_failure(
+                    request.selection,
+                    format!("OpenCL session invalidated: {error}"),
+                ))
             } else {
                 // Rejected request (bad timing or parameter set); the session
                 // itself is still usable for the next render.
@@ -455,7 +645,10 @@ pub(super) fn spawn_live_session_thread(receiver: mpsc::Receiver<LiveCommand>) {
     thread::spawn(move || {
         let mut state = LiveSessionState {
             decoded: None,
+            cached_opencl_policy: None,
             open: None,
+            active_auto_gpu_fallback_reason: None,
+            active_auto_gpu_promoted_from: None,
             session_generation: 0,
             pending_close_summary: None,
         };
@@ -463,14 +656,15 @@ pub(super) fn spawn_live_session_thread(receiver: mpsc::Receiver<LiveCommand>) {
             match receiver.recv() {
                 Ok(LiveCommand::Render(request)) => {
                     let outcome = live_render(&mut state, &request);
-                    let (success, body, output) = match outcome {
-                        Ok((body, output)) => (true, body, output),
-                        Err(body) => (false, body, None),
+                    let (success, body, output, preview_image) = match outcome {
+                        Ok((body, output, preview_image)) => (true, body, output, preview_image),
+                        Err(body) => (false, body, None, None),
                     };
                     let _ = request.respond.send(TaskResult {
                         success,
                         body,
                         output,
+                        preview_image,
                         identity: Some(request.identity.clone()),
                         operation: Some("render_image".into()),
                         diagnostic_eligible: request.diagnostic_eligible,

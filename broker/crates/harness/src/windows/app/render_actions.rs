@@ -112,6 +112,16 @@ pub(in crate::windows) fn select_gui_render_route(input: GuiRenderRouteInput) ->
     if input.has_audio_sidecar {
         return GuiRenderRoute::AudioSidecar;
     }
+    let resident_eligible = input.windows_host
+        && !input.has_host_context
+        && !input.has_custom_ui_action
+        && !input.has_layer_parameter;
+    if resident_eligible
+        && (input.gpu_backend == RenderGpuBackend::Auto
+            || (input.smart && input.gpu_backend == RenderGpuBackend::OpenCl))
+    {
+        return GuiRenderRoute::ResidentSession;
+    }
     if input.smart && input.gpu_backend == RenderGpuBackend::OpenCl {
         return GuiRenderRoute::ExplicitOpenCl;
     }
@@ -122,18 +132,10 @@ pub(in crate::windows) fn select_gui_render_route(input: GuiRenderRouteInput) ->
     {
         return GuiRenderRoute::AutoOpenClWithCpuFallback;
     }
-    if input.windows_host
-        && !input.has_host_context
-        && !input.has_custom_ui_action
-        && input.gpu_backend == RenderGpuBackend::Auto
-        && !input.has_layer_parameter
-    {
-        return GuiRenderRoute::ResidentSession;
-    }
     GuiRenderRoute::IsolatedWorker
 }
 
-fn should_fallback_auto_opencl_error(error: &std::io::Error) -> bool {
+pub(in crate::windows) fn should_fallback_auto_opencl_error(error: &std::io::Error) -> bool {
     if matches!(
         error.kind(),
         std::io::ErrorKind::AlreadyExists
@@ -194,6 +196,10 @@ where
 
 impl HarnessApp {
     pub(in crate::windows) fn render_to(&mut self, output: PathBuf) {
+        self.render_to_with_mode(output, true);
+    }
+
+    fn render_to_with_mode(&mut self, output: PathBuf, write_output_png: bool) {
         if !self.chain_edit_ready() {
             return;
         }
@@ -343,6 +349,8 @@ impl HarnessApp {
         // Smart session: routing them through Classic RENDER can yield a
         // no-op frame that looks successful (#606). The session transport is
         // Windows-only; other targets always render one-shot.
+        #[cfg(not(windows))]
+        let _ = write_output_png;
         #[cfg(windows)]
         if route == GuiRenderRoute::ResidentSession {
             let identity = DispatchIdentity {
@@ -351,6 +359,9 @@ impl HarnessApp {
             };
             let diagnostic_eligible = self.selection.is_some();
             let (respond, receiver) = mpsc::channel();
+            let auto_opencl = smart
+                && gpu_backend == aexcompat_broker::image_render::RenderGpuBackend::Auto
+                && capability.gpu_render_f32_advertised();
             let request = LiveRenderRequest {
                 repository,
                 plugin_path,
@@ -362,7 +373,10 @@ impl HarnessApp {
                 input_path: input,
                 timing,
                 pixel_format,
+                gpu_backend,
+                auto_opencl,
                 output,
+                write_output_png,
                 respond,
                 identity,
                 diagnostic_eligible,
@@ -561,7 +575,8 @@ impl HarnessApp {
             .repository
             .join("target/harness-output")
             .join(format!("render-{nonce}.png"));
-        self.render_to(output);
+        let write_output_png = self.reference_image.is_some();
+        self.render_to_with_mode(output, write_output_png);
     }
 
     pub(super) fn run_compatibility_matrix(&mut self) {
@@ -841,11 +856,12 @@ mod render_route_tests {
             has_custom_ui_action: false,
             has_layer_parameter: false,
         };
+        // Windows + GPU-capable SmartFX + Auto -> ResidentSession (with cached OpenCL GPU + CPU fallback)
         assert_eq!(
             select_gui_render_route(base),
-            GuiRenderRoute::AutoOpenClWithCpuFallback
+            GuiRenderRoute::ResidentSession
         );
-        // Host context / custom UI / layer parameter still use AutoOpenClWithCpuFallback for GPU SmartFX
+        // Host context / custom UI / layer parameter fall back to one-shot AutoOpenClWithCpuFallback for GPU SmartFX
         assert_eq!(
             select_gui_render_route(GuiRenderRouteInput {
                 has_host_context: true,
@@ -853,7 +869,7 @@ mod render_route_tests {
             }),
             GuiRenderRoute::AutoOpenClWithCpuFallback
         );
-        // Explicit CPU / CUDA / DirectX bypasses auto-OpenCL
+        // Explicit CPU / CUDA / DirectX bypasses resident session and auto-OpenCL
         for backend in [
             RenderGpuBackend::Cpu,
             RenderGpuBackend::Cuda,
@@ -899,11 +915,20 @@ mod render_route_tests {
             }),
             GuiRenderRoute::IsolatedWorker
         );
-        // Explicit OpenCL routes directly to ExplicitOpenCl regardless of depth selection
+        // Explicit OpenCL uses ResidentSession on Windows when eligible, and ExplicitOpenCl when host context is set or on macOS
         assert_eq!(
             select_gui_render_route(GuiRenderRouteInput {
                 gpu_render_f32_advertised: false,
                 gpu_backend: RenderGpuBackend::OpenCl,
+                ..base
+            }),
+            GuiRenderRoute::ResidentSession
+        );
+        assert_eq!(
+            select_gui_render_route(GuiRenderRouteInput {
+                gpu_render_f32_advertised: false,
+                gpu_backend: RenderGpuBackend::OpenCl,
+                has_host_context: true,
                 ..base
             }),
             GuiRenderRoute::ExplicitOpenCl

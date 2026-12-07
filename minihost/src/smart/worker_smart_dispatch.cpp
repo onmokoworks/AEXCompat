@@ -375,32 +375,59 @@ bool dispatch(const Request& request, const Hooks& hooks,
   const bool gpu_host_ready = !plan.gpu_negotiation ||
       !video_frame_adapter_ready || video_frame_worlds.initialize_gpu_host();
   if (plan.gpu_negotiation) hooks.capture_module_audit();
-  // CPU renders must not touch any GPU backend: an unconditional context
-  // start loads the CUDA runtime (nvcuda.dll plus NVIDIA driver-store
-  // DLLs) that the module audit cannot classify, failing every sealed
-  // smart dispatch on NVIDIA machines even for pure CPU plans (issue #185).
-  const bool gpu_context_started = plan.gpu_negotiation && gpu_host_ready &&
-      transport::begin_backend_context(
-          gpu_framework, plan.gpu_device_index,
-          gpu_framework == 3 ? video_frame_worlds.cuda_context() : nullptr);
-  if (plan.gpu_negotiation) {
-    write<int32_t>(gpu_setup_input, abi_contract::GPU_SETUP_INPUT_WHAT_GPU_OFFSET, gpu_framework);
-    write<uint32_t>(gpu_setup_input, abi_contract::GPU_SETUP_INPUT_DEVICE_INDEX_OFFSET,
-        plan.gpu_device_index);
-    write<void*>(gpu_setup_extra, abi_contract::GPU_SETUP_EXTRA_INPUT_OFFSET, gpu_setup_input.data());
-    write<void*>(gpu_setup_extra, abi_contract::GPU_SETUP_EXTRA_OUTPUT_OFFSET, gpu_setup_output.data());
-    std::cerr << "stage:gpu_device_setup_begin\n" << std::flush;
-    {
-      ModuleDirectoryScope gpu_module_directory(
-          GetModuleHandleW(L"GPUFoundation.dll"));
-      result.gpu_setup_error = gpu_context_started
-          ? hooks.guarded_call(request.entry, kGpuDeviceSetup,
-                               request.input->data(), request.output->data(),
-                               params.data(), nullptr, gpu_setup_extra.data())
-          : -6;
+  const bool hoist_gpu_device =
+      plan.gpu_negotiation && request.session_gpu != nullptr && !video_frame_adapter_ready;
+  bool gpu_context_started = false;
+  if (hoist_gpu_device && request.session_gpu->active &&
+      request.session_gpu->gpu_framework == gpu_framework &&
+      request.session_gpu->gpu_device_index == plan.gpu_device_index &&
+      request.session_gpu->entry == request.entry) {
+    gpu_context_started = true;
+    result.gpu_setup_error = 0;
+    write<void*>(gpu_setup_output, abi_contract::GPU_SETUP_OUTPUT_GPU_DATA_OFFSET,
+                 request.session_gpu->gpu_data);
+  } else {
+    if (request.session_gpu && request.session_gpu->active) {
+      teardown_session_gpu_device(*request.session_gpu);
     }
-    std::cerr << "stage:gpu_device_setup_end error=" << result.gpu_setup_error
-              << "\n" << std::flush;
+    // CPU renders must not touch any GPU backend: an unconditional context
+    // start loads the CUDA runtime (nvcuda.dll plus NVIDIA driver-store
+    // DLLs) that the module audit cannot classify, failing every sealed
+    // smart dispatch on NVIDIA machines even for pure CPU plans (issue #185).
+    gpu_context_started = plan.gpu_negotiation && gpu_host_ready &&
+        transport::begin_backend_context(
+            gpu_framework, plan.gpu_device_index,
+            gpu_framework == 3 ? video_frame_worlds.cuda_context() : nullptr);
+    if (plan.gpu_negotiation) {
+      write<int32_t>(gpu_setup_input, abi_contract::GPU_SETUP_INPUT_WHAT_GPU_OFFSET, gpu_framework);
+      write<uint32_t>(gpu_setup_input, abi_contract::GPU_SETUP_INPUT_DEVICE_INDEX_OFFSET,
+          plan.gpu_device_index);
+      write<void*>(gpu_setup_extra, abi_contract::GPU_SETUP_EXTRA_INPUT_OFFSET, gpu_setup_input.data());
+      write<void*>(gpu_setup_extra, abi_contract::GPU_SETUP_EXTRA_OUTPUT_OFFSET, gpu_setup_output.data());
+      std::cerr << "stage:gpu_device_setup_begin\n" << std::flush;
+      {
+        ModuleDirectoryScope gpu_module_directory(
+            GetModuleHandleW(L"GPUFoundation.dll"));
+        result.gpu_setup_error = gpu_context_started
+            ? hooks.guarded_call(request.entry, kGpuDeviceSetup,
+                                 request.input->data(), request.output->data(),
+                                 params.data(), nullptr, gpu_setup_extra.data())
+            : -6;
+      }
+      std::cerr << "stage:gpu_device_setup_end error=" << result.gpu_setup_error
+                << "\n" << std::flush;
+      if (hoist_gpu_device && gpu_context_started && result.gpu_setup_error == 0) {
+        request.session_gpu->active = true;
+        request.session_gpu->gpu_framework = gpu_framework;
+        request.session_gpu->gpu_device_index = plan.gpu_device_index;
+        request.session_gpu->gpu_data =
+            read<void*>(gpu_setup_output, abi_contract::GPU_SETUP_OUTPUT_GPU_DATA_OFFSET);
+        request.session_gpu->entry = request.entry;
+        request.session_gpu->input = request.input;
+        request.session_gpu->output = request.output;
+        request.session_gpu->capture_module_audit = hooks.capture_module_audit;
+      }
+    }
   }
 
   std::array<std::byte, 16> pre_callbacks{};
@@ -893,7 +920,9 @@ bool dispatch(const Request& request, const Hooks& hooks,
   std::cerr << "stage:"
             << (result.gpu_render_dispatched ? "smart_render_gpu" : "smart_render_cpu")
             << "_end error=" << result.render_error << "\n" << std::flush;
-  if (plan.gpu_negotiation && result.gpu_setup_error == 0) {
+  const bool keep_gpu_device_for_session =
+      hoist_gpu_device && request.session_gpu->active;
+  if (plan.gpu_negotiation && !keep_gpu_device_for_session && result.gpu_setup_error == 0) {
     std::array<std::byte, 16> setdown_input{};
     std::array<std::byte, 8> setdown_extra{};
     write<void*>(setdown_input, abi_contract::GPU_SETDOWN_INPUT_GPU_DATA_OFFSET,
@@ -919,7 +948,7 @@ bool dispatch(const Request& request, const Hooks& hooks,
               << "\n" << std::flush;
   }
   if (plan.gpu_negotiation) hooks.capture_module_audit();
-  if (plan.gpu_negotiation && gpu_context_started &&
+  if (plan.gpu_negotiation && !keep_gpu_device_for_session && gpu_context_started &&
       !transport::end_backend_context(gpu_framework) && result.gpu_setdown_error == 0)
     result.gpu_setdown_error = -6;
   if (video_frame_gpu_ready) {
@@ -940,6 +969,56 @@ bool dispatch(const Request& request, const Hooks& hooks,
   result.empty_layer_param_pixel_checkouts =
       runtime.empty_layer_param_pixel_checkouts;
   return true;
+}
+
+void teardown_session_gpu_device(smart_execution::SessionGpuDevice& device,
+                                 int32_t* setdown_error,
+                                 uint32_t* setdown_exception_code) {
+  if (!device.active) return;
+  int32_t local_error = 0;
+  uint32_t local_exception = 0;
+  if (device.entry && device.input && device.output) {
+    std::array<std::byte, 16> setdown_input{};
+    std::array<std::byte, 8> setdown_extra{};
+    const int32_t declared_params =
+        read<int32_t>(*device.input, abi_contract::IN_NUM_PARAMS_OFFSET);
+    const std::size_t param_count =
+        declared_params > 0 && declared_params <= 512
+            ? static_cast<std::size_t>(declared_params)
+            : 1u;
+    std::vector<std::array<std::byte, 512>> param_storage(param_count);
+    std::vector<void*> param_ptrs(param_count);
+    for (std::size_t i = 0; i < param_count; ++i) {
+      param_ptrs[i] = param_storage[i].data();
+    }
+    write<void*>(setdown_input, abi_contract::GPU_SETDOWN_INPUT_GPU_DATA_OFFSET,
+                 device.gpu_data);
+    write<int32_t>(setdown_input, abi_contract::GPU_SETDOWN_INPUT_WHAT_GPU_OFFSET,
+                   device.gpu_framework);
+    write<uint32_t>(setdown_input, abi_contract::GPU_SETDOWN_INPUT_DEVICE_INDEX_OFFSET,
+                    device.gpu_device_index);
+    write<void*>(setdown_extra, abi_contract::GPU_SETDOWN_EXTRA_INPUT_OFFSET,
+                 setdown_input.data());
+    if (device.capture_module_audit) device.capture_module_audit();
+    std::cerr << "stage:gpu_device_setdown_begin\n" << std::flush;
+    {
+      const SelectorFaultAttributionPause pause;
+      local_error = invoke_entry_seh(
+          device.entry, kGpuDeviceSetdown, device.input->data(),
+          device.output->data(), param_ptrs.data(), nullptr, setdown_extra.data(),
+          &local_exception);
+    }
+    std::cerr << "stage:gpu_device_setdown_end error=" << local_error << "\n"
+              << std::flush;
+  }
+  if (device.capture_module_audit) device.capture_module_audit();
+  if (!gpu_runtime::memory_world_transport::end_backend_context(device.gpu_framework) &&
+      local_error == 0)
+    local_error = -6;
+  if (setdown_error && *setdown_error == 0) *setdown_error = local_error;
+  if (setdown_exception_code && *setdown_exception_code == 0)
+    *setdown_exception_code = local_exception;
+  device = {};
 }
 
 }  // namespace aexcompat::worker_runtime::smart_dispatch

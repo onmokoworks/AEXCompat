@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime_module_audit.hpp"
 #include "worker_parameter_execution.hpp"
 #include "worker_output_coverage.hpp"
 #include "worker_request_parser.hpp"
@@ -20,6 +21,20 @@ using Output = parameter_execution::BufferOut;
 using RequestedAssignments = parameters::RequestedAssignments;
 using ExternalLayerInput = request_parser::LayerInput;
 
+// Resident-session GPU device state hoisted across SmartFX frames so the
+// OpenCL/CUDA/DirectX backend context and plug-in PF_Cmd_GPU_DEVICE_SETUP
+// (compiled GPU kernels) stay warm until session close (issue #1952).
+struct SessionGpuDevice {
+  bool active{};
+  int32_t gpu_framework{};
+  uint32_t gpu_device_index{};
+  void* gpu_data{};
+  EffectEntry entry{};
+  Input* input{};
+  Output* output{};
+  ModuleAuditSnapshot (*capture_module_audit)(){};
+};
+
 // One resident-session frame (docs/RENDER_SESSION_PROTOCOL_2026-07-19.md
 // v1.1). Non-null selects the frame-only lifecycle (SEQUENCE_SETUP/SETDOWN are
 // hoisted by the session loop) and captures the packed ARGB output for the
@@ -30,6 +45,7 @@ struct SessionFrame {
   std::vector<unsigned char>* captured_argb{};
   bool output_buffer_allocated{};
   bool guards_intact{true};
+  SessionGpuDevice* gpu_device{};
 };
 
 struct Result {
