@@ -1,7 +1,6 @@
 use super::super::render_contract::{TaskKind, parameter_inspection_message};
 use super::super::ui::UiLanguage;
 use super::HarnessApp;
-use super::viewer_panels::fixed_column_header;
 use crate::gui_state::reset_parameter;
 use eframe::egui;
 use eframe::egui::RichText;
@@ -9,56 +8,47 @@ use std::time::Instant;
 
 impl HarnessApp {
     pub(super) fn show_effect_controls(&mut self, ui: &mut egui::Ui) {
-        fixed_column_header(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(
-                    RichText::new(
-                        self.ui_kit
-                            .text("Effect Controls", "エフェクトコントロール"),
-                    )
-                    .size(20.0),
-                );
-                if self.busy && self.task_kind == TaskKind::InspectParameters {
-                    ui.spinner();
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self
-                        .ui_kit
-                        .compact_button(
-                            ui,
-                            self.ui_kit.text("Reset", "リセット"),
-                            !self.busy && !self.parameter_defaults.is_empty(),
-                        )
-                        .clicked()
-                    {
-                        self.reset_all_parameters(Instant::now());
-                    }
-                });
-            });
-            if let Some(selection) = &self.selection {
-                ui.label(
-                    selection
-                        .path
-                        .file_stem()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("Selected AEX"),
-                );
-            } else {
-                ui.label(self.ui_kit.text(
-                    "Select an AEX to load its parameters.",
-                    "AEXを選択するとパラメーターを読み込みます。",
-                ));
+        ui.horizontal(|ui| {
+            let title = self
+                .selection
+                .as_ref()
+                .and_then(|selection| selection.path.file_stem())
+                .and_then(|name| name.to_str())
+                .unwrap_or_else(|| self.ui_kit.text("Inspector", "インスペクタ"));
+            ui.label(RichText::new(title).size(14.0).strong());
+            if self.busy && self.task_kind == TaskKind::InspectParameters {
+                ui.spinner();
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !self.parameter_defaults.is_empty()
+                    && self
+                        .ui_kit
+                        .compact_button(ui, self.ui_kit.text("Reset", "リセット"), !self.busy)
+                        .clicked()
+                {
+                    self.reset_all_parameters(Instant::now());
+                }
+            });
         });
+        ui.add_space(4.0);
         ui.separator();
+        if self.selection.is_none() {
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(self.ui_kit.text("No effect", "エフェクト未選択"))
+                    .size(12.0)
+                    .color(self.ui_kit.muted_foreground()),
+            );
+            return;
+        }
         if let Some(notice) = self.mac_dependency_notice() {
             let message = if self.ui_kit.language == UiLanguage::Japanese {
                 &notice.japanese
             } else {
                 &notice.english
             };
-            ui.colored_label(egui::Color32::from_rgb(220, 120, 50), message);
-            ui.separator();
+            self.ui_kit.warning_banner(ui, message);
+            ui.add_space(4.0);
         }
         self.show_effect_chain(ui);
         if self.busy && self.task_kind == TaskKind::InspectParameters {

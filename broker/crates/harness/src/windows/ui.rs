@@ -1,8 +1,8 @@
 use eframe::egui;
 
 use egui_shadcn::{
-    Button as ShadcnButton, ButtonSize, ButtonStyle, ButtonVariant, CardProps, CardSize,
-    CardVariant, ColorPalette, ControlSize, ControlVariant, ShadcnBaseColor, Theme, card, checkbox,
+    Button as ShadcnButton, ButtonSize, ButtonStyle, ButtonVariant, ColorPalette, ControlSize,
+    ControlVariant, ShadcnBaseColor, Theme, checkbox,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub(super) struct AexUiKit {
 impl Default for AexUiKit {
     fn default() -> Self {
         Self {
-            theme: Theme::new(ColorPalette::shadcn_dark(ShadcnBaseColor::Neutral)),
+            theme: Theme::new(studio_palette(true)),
             dark_mode: true,
             language: UiLanguage::English,
             fonts_installed: false,
@@ -31,10 +31,56 @@ impl Default for AexUiKit {
     }
 }
 
+fn studio_palette(dark_mode: bool) -> ColorPalette {
+    let mut palette = if dark_mode {
+        ColorPalette::shadcn_dark(ShadcnBaseColor::Neutral)
+    } else {
+        ColorPalette::shadcn_light(ShadcnBaseColor::Neutral)
+    };
+    if dark_mode {
+        palette.background = egui::Color32::from_rgb(20, 22, 27);
+        palette.foreground = egui::Color32::from_rgb(236, 238, 242);
+        palette.card = egui::Color32::from_rgb(26, 29, 36);
+        palette.card_foreground = palette.foreground;
+        palette.popover = egui::Color32::from_rgb(28, 31, 39);
+        palette.popover_foreground = palette.foreground;
+        palette.primary = egui::Color32::from_rgb(59, 130, 246);
+        palette.primary_foreground = egui::Color32::from_rgb(255, 255, 255);
+        palette.secondary = egui::Color32::from_rgb(35, 39, 49);
+        palette.secondary_foreground = egui::Color32::from_rgb(226, 230, 238);
+        palette.muted = egui::Color32::from_rgb(31, 35, 44);
+        palette.muted_foreground = egui::Color32::from_rgb(142, 150, 166);
+        palette.accent = egui::Color32::from_rgb(42, 47, 59);
+        palette.accent_foreground = palette.foreground;
+        palette.border = egui::Color32::from_rgb(46, 51, 64);
+        palette.input = egui::Color32::from_rgb(46, 51, 64);
+        palette.ring = egui::Color32::from_rgb(96, 165, 250);
+    } else {
+        palette.background = egui::Color32::from_rgb(245, 246, 249);
+        palette.foreground = egui::Color32::from_rgb(20, 23, 31);
+        palette.card = egui::Color32::from_rgb(255, 255, 255);
+        palette.card_foreground = palette.foreground;
+        palette.popover = egui::Color32::from_rgb(255, 255, 255);
+        palette.popover_foreground = palette.foreground;
+        palette.primary = egui::Color32::from_rgb(37, 99, 235);
+        palette.primary_foreground = egui::Color32::from_rgb(255, 255, 255);
+        palette.secondary = egui::Color32::from_rgb(232, 235, 242);
+        palette.secondary_foreground = egui::Color32::from_rgb(28, 32, 42);
+        palette.muted = egui::Color32::from_rgb(236, 239, 245);
+        palette.muted_foreground = egui::Color32::from_rgb(93, 101, 117);
+        palette.accent = egui::Color32::from_rgb(226, 230, 239);
+        palette.accent_foreground = palette.foreground;
+        palette.border = egui::Color32::from_rgb(212, 217, 228);
+        palette.input = egui::Color32::from_rgb(212, 217, 228);
+        palette.ring = egui::Color32::from_rgb(59, 130, 246);
+    }
+    palette
+}
+
 impl AexUiKit {
     pub(super) fn install(&mut self, ctx: &egui::Context) {
         if !self.fonts_installed {
-            self.install_japanese_font(ctx);
+            self.install_fonts(ctx);
             self.fonts_installed = true;
         }
         let palette = &self.theme.palette;
@@ -44,56 +90,131 @@ impl AexUiKit {
             egui::Visuals::light()
         };
         visuals.panel_fill = palette.background;
-        visuals.window_fill = palette.background;
+        visuals.window_fill = palette.card;
+        visuals.extreme_bg_color = if self.dark_mode {
+            egui::Color32::from_rgb(13, 15, 19)
+        } else {
+            egui::Color32::from_rgb(228, 231, 238)
+        };
         visuals.faint_bg_color = palette.muted;
         visuals.selection.bg_fill = palette.primary;
-        visuals.selection.stroke.color = palette.primary_foreground;
-        visuals.widgets.noninteractive.fg_stroke.color = palette.foreground;
+        visuals.selection.stroke = egui::Stroke::new(1.0, palette.primary_foreground);
+        visuals.window_corner_radius = egui::CornerRadius::same(10);
+        visuals.menu_corner_radius = egui::CornerRadius::same(8);
+        visuals.window_stroke = egui::Stroke::new(1.0, palette.border);
+
+        visuals.widgets.noninteractive.bg_fill = palette.background;
+        visuals.widgets.noninteractive.weak_bg_fill = palette.muted;
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.border);
+        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, palette.foreground);
+        visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
+
+        visuals.widgets.inactive.bg_fill = palette.secondary;
+        visuals.widgets.inactive.weak_bg_fill = palette.muted;
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, palette.border);
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, palette.secondary_foreground);
+        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+
+        visuals.widgets.hovered.bg_fill = palette.accent;
+        visuals.widgets.hovered.weak_bg_fill = palette.accent;
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, palette.ring);
+        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, palette.foreground);
+        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+
+        visuals.widgets.active.bg_fill = palette.primary;
+        visuals.widgets.active.weak_bg_fill = palette.primary;
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, palette.ring);
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, palette.primary_foreground);
+        visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
+
         ctx.set_visuals(visuals);
         ctx.style_mut(|style| {
-            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-            style.spacing.button_padding = egui::vec2(12.0, 6.0);
+            style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+            style.spacing.button_padding = egui::vec2(10.0, 5.0);
+            style.spacing.slider_width = 160.0;
+            style.spacing.scroll = egui::style::ScrollStyle::thin();
+            style.text_styles.insert(
+                egui::TextStyle::Body,
+                egui::FontId::new(13.0, egui::FontFamily::Proportional),
+            );
+            style.text_styles.insert(
+                egui::TextStyle::Button,
+                egui::FontId::new(12.5, egui::FontFamily::Proportional),
+            );
+            style.text_styles.insert(
+                egui::TextStyle::Small,
+                egui::FontId::new(11.5, egui::FontFamily::Proportional),
+            );
+            style.text_styles.insert(
+                egui::TextStyle::Monospace,
+                egui::FontId::new(12.0, egui::FontFamily::Monospace),
+            );
+            style.text_styles.insert(
+                egui::TextStyle::Heading,
+                egui::FontId::new(15.5, egui::FontFamily::Proportional),
+            );
         });
     }
 
-    fn install_japanese_font(&self, ctx: &egui::Context) {
-        let candidates = [
-            r"C:\Windows\Fonts\meiryo.ttc",
-            r"C:\Windows\Fonts\YuGothM.ttc",
-            r"C:\Windows\Fonts\msgothic.ttc",
+    fn install_fonts(&self, ctx: &egui::Context) {
+        // Use a single CJK-capable sans-serif face for Proportional so Latin
+        // and Japanese glyphs share one baseline and x-height on mixed lines.
+        // Yu Gothic on Windows has extra top internal leading (~6% of em), so
+        // apply a small upward y_offset_factor to optically center text inside
+        // buttons, pills, and segmented controls.
+        let ui_font_candidates: [(&str, f32); 5] = [
+            (r"C:\Windows\Fonts\YuGothM.ttc", -0.06),
+            (r"C:\Windows\Fonts\meiryo.ttc", -0.02),
+            (r"C:\Windows\Fonts\msgothic.ttc", 0.0),
+            ("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", 0.0),
+            ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0.0),
         ];
-        let Some(font_bytes) = candidates.iter().find_map(|path| std::fs::read(path).ok()) else {
-            return;
-        };
-        let font_data = egui::FontData::from_owned(font_bytes).tweak(egui::FontTweak {
-            scale: 1.0,
-            y_offset_factor: 0.12,
-            y_offset: 0.0,
-        });
-        ctx.add_font(egui::epaint::text::FontInsert::new(
-            "aexcompat-japanese",
-            font_data,
-            vec![
-                egui::epaint::text::InsertFontFamily {
-                    family: egui::FontFamily::Proportional,
-                    priority: egui::epaint::text::FontPriority::Highest,
-                },
-                egui::epaint::text::InsertFontFamily {
+        if let Some((font_bytes, y_offset_factor)) = ui_font_candidates
+            .iter()
+            .find_map(|(path, offset)| std::fs::read(path).ok().map(|bytes| (bytes, *offset)))
+        {
+            let mut font_data = egui::FontData::from_owned(font_bytes);
+            font_data.tweak.y_offset_factor = y_offset_factor;
+            ctx.add_font(egui::epaint::text::FontInsert::new(
+                "aexcompat-ui-sans",
+                font_data,
+                vec![
+                    egui::epaint::text::InsertFontFamily {
+                        family: egui::FontFamily::Proportional,
+                        priority: egui::epaint::text::FontPriority::Highest,
+                    },
+                    egui::epaint::text::InsertFontFamily {
+                        family: egui::FontFamily::Monospace,
+                        priority: egui::epaint::text::FontPriority::Lowest,
+                    },
+                ],
+            ));
+        }
+
+        let mono_candidates = [
+            r"C:\Windows\Fonts\CascadiaMono.ttf",
+            r"C:\Windows\Fonts\consola.ttf",
+            "/System/Library/Fonts/SFNSMono.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
+        ];
+        if let Some(bytes) = mono_candidates
+            .iter()
+            .find_map(|path| std::fs::read(path).ok())
+        {
+            ctx.add_font(egui::epaint::text::FontInsert::new(
+                "aexcompat-ui-mono",
+                egui::FontData::from_owned(bytes),
+                vec![egui::epaint::text::InsertFontFamily {
                     family: egui::FontFamily::Monospace,
                     priority: egui::epaint::text::FontPriority::Highest,
-                },
-            ],
-        ));
+                }],
+            ));
+        }
     }
 
     pub(super) fn toggle_color_mode(&mut self) {
         self.dark_mode = !self.dark_mode;
-        let palette = if self.dark_mode {
-            ColorPalette::shadcn_dark(ShadcnBaseColor::Neutral)
-        } else {
-            ColorPalette::shadcn_light(ShadcnBaseColor::Neutral)
-        };
-        self.theme = Theme::new(palette);
+        self.theme = Theme::new(studio_palette(self.dark_mode));
     }
 
     pub(super) fn set_language(&mut self, language: UiLanguage) {
@@ -180,27 +301,38 @@ impl AexUiKit {
         }
     }
 
-    pub(super) fn workflow_label(
-        &self,
-        ui: &mut egui::Ui,
-        text: &str,
-        color: egui::Color32,
-    ) -> egui::Response {
-        let font = egui::FontId::proportional(11.0);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), color);
-        let height = ButtonSize::Sm.height();
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(galley.size().x, height), egui::Sense::hover());
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            text,
-            font,
-            color,
-        );
-        response
+    pub(super) fn status_dot(&self, ui: &mut egui::Ui, ready: bool) {
+        let color = if ready {
+            self.success_foreground()
+        } else {
+            self.theme.palette.border
+        };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter().circle_filled(rect.center(), 3.5, color);
+    }
+
+    pub(super) fn warning_banner(&self, ui: &mut egui::Ui, message: &str) {
+        let (fill, stroke, text_color) = if self.dark_mode {
+            (
+                egui::Color32::from_rgba_unmultiplied(217, 119, 6, 28),
+                egui::Color32::from_rgba_unmultiplied(245, 158, 11, 110),
+                egui::Color32::from_rgb(252, 211, 77),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(254, 243, 199),
+                egui::Color32::from_rgb(245, 158, 11),
+                egui::Color32::from_rgb(146, 64, 14),
+            )
+        };
+        egui::Frame::NONE
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, stroke))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(message).size(12.0).color(text_color));
+            });
     }
 
     pub(super) fn primary_button(
@@ -236,70 +368,278 @@ impl AexUiKit {
         self.button_with_variant(ui, label, enabled, ControlVariant::Primary, ControlSize::Sm)
     }
 
-    pub(super) fn eye_button(
+    pub(super) fn ghost_button(
         &self,
         ui: &mut egui::Ui,
-        effect_visible: bool,
+        label: impl Into<egui::WidgetText>,
         enabled: bool,
-        accessible_label: &str,
     ) -> egui::Response {
-        let desired_size = egui::vec2(34.0, 30.0);
-        let response = ui
-            .add_enabled_ui(enabled, |ui| {
-                ui.allocate_response(desired_size, egui::Sense::click())
-            })
-            .inner;
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::Checkbox,
-                enabled,
-                effect_visible,
-                accessible_label,
+        self.button_with_variant(ui, label, enabled, ControlVariant::Ghost, ControlSize::Sm)
+    }
+
+    pub(super) fn measure_md_button_width(&self, ui: &egui::Ui, label: &str) -> f32 {
+        let button_size = ButtonSize::from(ControlSize::Md);
+        let text_width = ui
+            .painter()
+            .layout_no_wrap(
+                label.to_owned(),
+                button_size.font(),
+                self.theme.palette.foreground,
             )
-        });
-        let visuals = ui.style().interact(&response);
+            .rect
+            .width();
+        (text_width + button_size.padding_x() * 2.0).max(40.0)
+    }
+
+    pub(super) fn segmented_modes<const N: usize>(
+        &self,
+        ui: &mut egui::Ui,
+        id_source: impl std::hash::Hash,
+        selected: usize,
+        items: [(&str, bool); N],
+    ) -> Option<usize> {
+        let height = 28.0;
+        let inset = 2.0;
+        let font = egui::FontId::proportional(12.0);
+        let widths: Vec<f32> = items
+            .iter()
+            .map(|(label, _)| {
+                let text_w = ui
+                    .painter()
+                    .layout_no_wrap(
+                        (*label).to_owned(),
+                        font.clone(),
+                        self.theme.palette.foreground,
+                    )
+                    .rect
+                    .width();
+                (text_w + 22.0).max(58.0)
+            })
+            .collect();
+        let total_width = widths.iter().sum::<f32>() + inset * 2.0;
+        let (outer_rect, _) =
+            ui.allocate_exact_size(egui::vec2(total_width, height), egui::Sense::hover());
         ui.painter().rect(
-            response.rect,
-            6.0,
-            visuals.weak_bg_fill,
-            visuals.bg_stroke,
+            outer_rect,
+            7.0,
+            self.theme.palette.muted,
+            egui::Stroke::new(1.0, self.theme.palette.border),
             egui::StrokeKind::Inside,
         );
 
-        let center = response.rect.center();
-        let half_width = 9.5;
-        let half_height = 5.5;
-        let mut outline = Vec::with_capacity(18);
-        for index in 0..=8 {
-            let t = index as f32 / 8.0;
-            outline.push(egui::pos2(
-                center.x - half_width + half_width * 2.0 * t,
-                center.y - half_height * (std::f32::consts::PI * t).sin(),
-            ));
-        }
-        for index in 0..=8 {
-            let t = index as f32 / 8.0;
-            outline.push(egui::pos2(
-                center.x + half_width - half_width * 2.0 * t,
-                center.y + half_height * (std::f32::consts::PI * t).sin(),
-            ));
-        }
-        ui.painter().add(egui::Shape::closed_line(
-            outline,
-            egui::Stroke::new(1.6, visuals.fg_stroke.color),
-        ));
-        ui.painter()
-            .circle_filled(center, 3.6, visuals.fg_stroke.color);
-        if !effect_visible {
-            ui.painter().line_segment(
-                [
-                    egui::pos2(center.x - 10.5, center.y - 8.0),
-                    egui::pos2(center.x + 10.5, center.y + 8.0),
-                ],
-                egui::Stroke::new(2.2, visuals.fg_stroke.color),
+        let base_id = ui.make_persistent_id(id_source);
+        let ui_enabled = ui.is_enabled();
+        let mut clicked_index = None;
+        let mut x = outer_rect.left() + inset;
+        for (index, ((label, enabled), width)) in items.iter().zip(widths.iter()).enumerate() {
+            let item_enabled = *enabled && ui_enabled;
+            let seg_rect = egui::Rect::from_min_size(
+                egui::pos2(x, outer_rect.top() + inset),
+                egui::vec2(*width, height - inset * 2.0),
             );
+            x += *width;
+            let sense = if item_enabled {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            };
+            let mut response = ui.interact(seg_rect, base_id.with(index), sense);
+            if item_enabled {
+                response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            let is_selected = index == selected;
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Button,
+                    item_enabled,
+                    is_selected,
+                    *label,
+                )
+            });
+            if is_selected {
+                ui.painter().rect(
+                    seg_rect,
+                    5.0,
+                    self.theme.palette.card,
+                    egui::Stroke::new(1.0, self.theme.palette.border),
+                    egui::StrokeKind::Inside,
+                );
+            } else if item_enabled && response.hovered() {
+                ui.painter()
+                    .rect_filled(seg_rect, 5.0, self.theme.palette.accent);
+            }
+            if response.has_focus() {
+                ui.painter().rect_stroke(
+                    seg_rect,
+                    5.0,
+                    egui::Stroke::new(1.5, self.theme.palette.ring),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let text_color = if !item_enabled {
+                self.theme.palette.muted_foreground.gamma_multiply(0.55)
+            } else if is_selected {
+                self.theme.palette.foreground
+            } else {
+                self.theme.palette.secondary_foreground
+            };
+            ui.painter().text(
+                seg_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                *label,
+                font.clone(),
+                text_color,
+            );
+            if item_enabled && response.clicked() {
+                clicked_index = Some(index);
+            }
         }
-        response
+        clicked_index
+    }
+
+    pub(super) fn zoom_stepper(
+        &self,
+        ui: &mut egui::Ui,
+        id_source: impl std::hash::Hash,
+        zoom: f32,
+        enabled: bool,
+        reset_tooltip: &str,
+    ) -> i8 {
+        let effective_enabled = enabled && ui.is_enabled();
+        let height = 28.0;
+        let step_w = 28.0;
+        let readout_w = 54.0;
+        let total_w = step_w * 2.0 + readout_w;
+        let (outer_rect, _) =
+            ui.allocate_exact_size(egui::vec2(total_w, height), egui::Sense::hover());
+        ui.painter().rect(
+            outer_rect,
+            7.0,
+            self.theme.palette.muted,
+            egui::Stroke::new(1.0, self.theme.palette.border),
+            egui::StrokeKind::Inside,
+        );
+
+        let base_id = ui.make_persistent_id(id_source);
+        let minus_rect =
+            egui::Rect::from_min_size(outer_rect.min, egui::vec2(step_w, height)).shrink(1.0);
+        let center_rect = egui::Rect::from_min_size(
+            egui::pos2(outer_rect.left() + step_w, outer_rect.top()),
+            egui::vec2(readout_w, height),
+        )
+        .shrink(1.0);
+        let plus_rect = egui::Rect::from_min_size(
+            egui::pos2(outer_rect.left() + step_w + readout_w, outer_rect.top()),
+            egui::vec2(step_w, height),
+        )
+        .shrink(1.0);
+
+        let sense = if effective_enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let mut minus_resp = ui.interact(minus_rect, base_id.with("minus"), sense);
+        let mut center_resp = ui.interact(center_rect, base_id.with("reset"), sense);
+        let mut plus_resp = ui.interact(plus_rect, base_id.with("plus"), sense);
+        minus_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, effective_enabled, "Zoom out")
+        });
+        center_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, effective_enabled, reset_tooltip)
+        });
+        plus_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, effective_enabled, "Zoom in")
+        });
+        if effective_enabled {
+            minus_resp = minus_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            center_resp = center_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(reset_tooltip);
+            plus_resp = plus_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+
+        if effective_enabled && minus_resp.hovered() {
+            ui.painter()
+                .rect_filled(minus_rect, 5.0, self.theme.palette.accent);
+        }
+        if effective_enabled && center_resp.hovered() {
+            ui.painter()
+                .rect_filled(center_rect, 4.0, self.theme.palette.accent);
+        }
+        if effective_enabled && plus_resp.hovered() {
+            ui.painter()
+                .rect_filled(plus_rect, 5.0, self.theme.palette.accent);
+        }
+        let focus_stroke = egui::Stroke::new(1.5, self.theme.palette.ring);
+        if minus_resp.has_focus() {
+            ui.painter()
+                .rect_stroke(minus_rect, 5.0, focus_stroke, egui::StrokeKind::Inside);
+        }
+        if center_resp.has_focus() {
+            ui.painter()
+                .rect_stroke(center_rect, 4.0, focus_stroke, egui::StrokeKind::Inside);
+        }
+        if plus_resp.has_focus() {
+            ui.painter()
+                .rect_stroke(plus_rect, 5.0, focus_stroke, egui::StrokeKind::Inside);
+        }
+
+        // Hairline internal dividers
+        let divider_stroke = egui::Stroke::new(1.0, self.theme.palette.border);
+        let x1 = outer_rect.left() + step_w;
+        let x2 = x1 + readout_w;
+        ui.painter().line_segment(
+            [
+                egui::pos2(x1, outer_rect.top() + 5.0),
+                egui::pos2(x1, outer_rect.bottom() - 5.0),
+            ],
+            divider_stroke,
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(x2, outer_rect.top() + 5.0),
+                egui::pos2(x2, outer_rect.bottom() - 5.0),
+            ],
+            divider_stroke,
+        );
+
+        let fg = if effective_enabled {
+            self.theme.palette.foreground
+        } else {
+            self.theme.palette.muted_foreground.gamma_multiply(0.55)
+        };
+        ui.painter().text(
+            minus_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "−",
+            egui::FontId::proportional(13.5),
+            fg,
+        );
+        ui.painter().text(
+            center_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{:.0}%", zoom * 100.0),
+            egui::FontId::monospace(11.5),
+            fg,
+        );
+        ui.painter().text(
+            plus_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "+",
+            egui::FontId::proportional(13.5),
+            fg,
+        );
+
+        if effective_enabled && minus_resp.clicked() {
+            -1
+        } else if effective_enabled && plus_resp.clicked() {
+            1
+        } else if effective_enabled && center_resp.clicked() {
+            2
+        } else {
+            0
+        }
     }
 
     pub(super) fn segmented_toggle(
@@ -310,26 +650,35 @@ impl AexUiKit {
         off_label: &str,
         on_label: &str,
     ) -> egui::Response {
-        let desired_size = egui::vec2(92.0, 32.0);
+        let desired_size = egui::vec2(82.0, 28.0);
         let rect = ui.allocate_space(desired_size).1;
         let id = ui.make_persistent_id(id_source);
-        let response = ui.interact(rect, id, egui::Sense::click());
+        let enabled = ui.is_enabled();
+        let mut response = ui.interact(rect, id, egui::Sense::click());
+        if enabled {
+            response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
         let accessible_label = format!("{off_label}/{on_label}");
         response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::Checkbox,
-                true,
+                enabled,
                 checked,
                 accessible_label.clone(),
             )
         });
         let progress = ui.ctx().animate_bool_with_time(response.id, checked, 0.18);
         let visuals = ui.style().interact(&response);
+        let border_stroke = if response.has_focus() {
+            egui::Stroke::new(1.5, self.theme.palette.ring)
+        } else {
+            visuals.bg_stroke
+        };
         ui.painter().rect(
             response.rect,
             8.0,
             self.theme.palette.muted,
-            visuals.bg_stroke,
+            border_stroke,
             egui::StrokeKind::Inside,
         );
 
@@ -377,20 +726,6 @@ impl AexUiKit {
         accessible_label: &str,
     ) -> egui::Response {
         crate::shared_ui::modern_slider(ui, value, range, accessible_label)
-    }
-
-    pub(super) fn tab_button(
-        &self,
-        ui: &mut egui::Ui,
-        label: impl Into<egui::WidgetText>,
-        selected: bool,
-    ) -> egui::Response {
-        let variant = if selected {
-            ControlVariant::Primary
-        } else {
-            ControlVariant::Ghost
-        };
-        self.button_with_variant(ui, label, true, variant, ControlSize::Sm)
     }
 
     pub(super) fn checkbox(
@@ -509,19 +844,6 @@ impl AexUiKit {
             ControlVariant::Secondary,
             ControlSize::Md,
         )
-    }
-
-    pub(super) fn onboarding_card(
-        &self,
-        ui: &mut egui::Ui,
-        add_contents: impl FnOnce(&mut egui::Ui),
-    ) {
-        let props = CardProps::default()
-            .with_id(ui.make_persistent_id("aexcompat-onboarding-card"))
-            .with_variant(CardVariant::Surface)
-            .with_size(CardSize::Size5)
-            .with_shadow(false);
-        card(ui, &self.theme, props, add_contents);
     }
 }
 
@@ -704,5 +1026,137 @@ mod ui_kit_tests {
             });
         });
         assert_eq!(value, 75.0);
+    }
+
+    #[test]
+    fn segmented_modes_and_zoom_stepper_respect_disabled_state() {
+        fn click_input(pos: egui::Pos2) -> egui::RawInput {
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let kit = AexUiKit::default();
+        let mut modes_rect = egui::Rect::NOTHING;
+        let mut stepper_rect = egui::Rect::NOTHING;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                modes_rect = ui
+                    .scope(|ui| {
+                        let _ = kit.segmented_modes(
+                            ui,
+                            "test-modes",
+                            0,
+                            [("Before", true), ("After", false), ("Split", true)],
+                        );
+                    })
+                    .response
+                    .rect;
+                stepper_rect = ui
+                    .scope(|ui| {
+                        let _ = kit.zoom_stepper(ui, "test-zoom", 1.0, false, "Reset to Fit");
+                    })
+                    .response
+                    .rect;
+            });
+        });
+
+        // Clicking disabled middle segment ("After") must not fire.
+        let mut clicked = Some(99);
+        let _ = ctx.run(click_input(modes_rect.center()), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                clicked = kit.segmented_modes(
+                    ui,
+                    "test-modes",
+                    0,
+                    [("Before", true), ("After", false), ("Split", true)],
+                );
+            });
+        });
+        assert_eq!(clicked, None);
+
+        // Clicking enabled right segment ("Split") must return index 2.
+        let split_pos = egui::pos2(modes_rect.right() - 16.0, modes_rect.center().y);
+        let _ = ctx.run(click_input(split_pos), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                clicked = kit.segmented_modes(
+                    ui,
+                    "test-modes",
+                    0,
+                    [("Before", true), ("After", false), ("Split", true)],
+                );
+            });
+        });
+        assert_eq!(clicked, Some(2));
+
+        // Clicking disabled zoom stepper "+" must return 0.
+        let plus_pos = egui::pos2(stepper_rect.right() - 10.0, stepper_rect.center().y);
+        let mut step = 99;
+        let _ = ctx.run(click_input(plus_pos), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = kit.segmented_modes(
+                    ui,
+                    "test-modes",
+                    0,
+                    [("Before", true), ("After", false), ("Split", true)],
+                );
+                step = kit.zoom_stepper(ui, "test-zoom", 1.0, false, "Reset to Fit");
+            });
+        });
+        assert_eq!(step, 0);
+
+        // Enable zoom stepper for one layout frame so egui registers click sense,
+        // then clicking "+" must return 1.
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = kit.segmented_modes(
+                    ui,
+                    "test-modes",
+                    0,
+                    [("Before", true), ("After", false), ("Split", true)],
+                );
+                let _ = kit.zoom_stepper(ui, "test-zoom", 1.0, true, "Reset to Fit");
+            });
+        });
+        let _ = ctx.run(click_input(plus_pos), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = kit.segmented_modes(
+                    ui,
+                    "test-modes",
+                    0,
+                    [("Before", true), ("After", false), ("Split", true)],
+                );
+                step = kit.zoom_stepper(ui, "test-zoom", 1.0, true, "Reset to Fit");
+            });
+        });
+        assert_eq!(step, 1);
+
+        // Inverted / NaN slider bounds must not panic.
+        let mut inverted_val = 5.0;
+        let mut nan_val = 1.0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = kit.modern_slider(ui, &mut inverted_val, 10.0..=0.0, "Inverted");
+                let _ = kit.modern_slider(ui, &mut nan_val, f64::NAN..=10.0, "NaN");
+            });
+        });
+        assert_eq!(inverted_val, 5.0);
+        assert_eq!(nan_val, 1.0);
     }
 }

@@ -14,13 +14,26 @@ pub(crate) fn show_workspace_body(
     ctx: &egui::Context,
     mut show: impl FnMut(WorkspaceRegion, &mut egui::Ui),
 ) {
-    egui::SidePanel::left("effect_controls")
-        .default_width(340.0)
-        .min_width(260.0)
+    let inspector_frame = egui::Frame::side_top_panel(&ctx.style())
+        .fill(ctx.style().visuals.panel_fill)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .stroke(egui::Stroke::new(
+            1.0,
+            ctx.style().visuals.widgets.noninteractive.bg_stroke.color,
+        ));
+    let canvas_frame = egui::Frame::central_panel(&ctx.style())
+        .fill(ctx.style().visuals.extreme_bg_color)
+        .inner_margin(egui::Margin::symmetric(10, 8));
+    egui::SidePanel::right("effect_controls")
+        .frame(inspector_frame)
+        .default_width(310.0)
+        .min_width(250.0)
         .max_width(460.0)
         .resizable(true)
         .show(ctx, |ui| show(WorkspaceRegion::EffectControls, ui));
-    egui::CentralPanel::default().show(ctx, |ui| show(WorkspaceRegion::Viewer, ui));
+    egui::CentralPanel::default()
+        .frame(canvas_frame)
+        .show(ctx, |ui| show(WorkspaceRegion::Viewer, ui));
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,47 +218,80 @@ fn indented<R>(ui: &mut egui::Ui, depth: usize, add: impl FnOnce(&mut egui::Ui) 
     if depth == 0 {
         return add(ui);
     }
-    ui.horizontal_top(|ui| {
+    let guide_x = ui.cursor().left() + ((depth - 1) as f32 * GROUP_INDENT) + 6.0;
+    let top_y = ui.cursor().top();
+    let egui::InnerResponse { inner, response } = ui.horizontal_top(|ui| {
         ui.add_space(depth as f32 * GROUP_INDENT);
         ui.vertical(add).inner
-    })
-    .inner
+    });
+    let guide_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    ui.painter().line_segment(
+        [
+            egui::pos2(guide_x, top_y),
+            egui::pos2(guide_x, response.rect.bottom()),
+        ],
+        egui::Stroke::new(1.0, guide_color),
+    );
+    inner
 }
 
 /// A group (topic) heading that twirls open and closed like the Effect
 /// Controls panel. The arrow is painted so it does not depend on the font.
 fn group_header(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
-    ui.horizontal(|ui| {
-        let size = ui.spacing().icon_width;
-        let (rect, icon) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-        let label = ui.add(
-            egui::Label::new(RichText::new(name).strong())
-                .selectable(false)
-                .sense(egui::Sense::click()),
+    let desired = egui::vec2(ui.available_width().max(60.0), 26.0);
+    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
+    let enabled = ui.is_enabled();
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, !collapsed, name)
+    });
+    let fill = if enabled && response.hovered() {
+        ui.visuals().widgets.hovered.bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    ui.painter().rect_filled(rect, 5.0, fill);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            5.0,
+            egui::Stroke::new(1.5, ui.visuals().selection.bg_fill),
+            egui::StrokeKind::Inside,
         );
-        let center = rect.center();
-        let radius = size * 0.3;
-        let points = if collapsed {
-            vec![
-                center + egui::vec2(-radius * 0.6, -radius),
-                center + egui::vec2(radius, 0.0),
-                center + egui::vec2(-radius * 0.6, radius),
-            ]
-        } else {
-            vec![
-                center + egui::vec2(-radius, -radius * 0.6),
-                center + egui::vec2(radius, -radius * 0.6),
-                center + egui::vec2(0.0, radius),
-            ]
-        };
-        ui.painter().add(egui::Shape::convex_polygon(
-            points,
-            ui.visuals().text_color(),
-            egui::Stroke::NONE,
-        ));
-        icon.union(label)
-    })
-    .inner
+    }
+    let icon_center = egui::pos2(rect.left() + 12.0, rect.center().y);
+    let radius = 3.8;
+    let points = if collapsed {
+        vec![
+            icon_center + egui::vec2(-radius * 0.6, -radius),
+            icon_center + egui::vec2(radius, 0.0),
+            icon_center + egui::vec2(-radius * 0.6, radius),
+        ]
+    } else {
+        vec![
+            icon_center + egui::vec2(-radius, -radius * 0.6),
+            icon_center + egui::vec2(radius, -radius * 0.6),
+            icon_center + egui::vec2(0.0, radius),
+        ]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        points,
+        ui.visuals().weak_text_color(),
+        egui::Stroke::NONE,
+    ));
+    let clip_rect = rect.shrink2(egui::vec2(6.0, 0.0)).intersect(ui.clip_rect());
+    ui.painter().with_clip_rect(clip_rect).text(
+        egui::pos2(rect.left() + 24.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        name,
+        egui::FontId::proportional(12.5),
+        ui.visuals().text_color(),
+    );
+    response
 }
 
 /// The groups that start collapsed. AE honors PF_ParamFlag_START_COLLAPSED
@@ -448,6 +494,7 @@ fn show_parameter_row(
     ui.add_space(4.0);
 }
 
+#[cfg(test)]
 pub(crate) fn modern_slider(
     ui: &mut egui::Ui,
     value: &mut f64,
@@ -466,28 +513,35 @@ fn modern_slider_with_default(
 ) -> egui::Response {
     let minimum = *range.start();
     let maximum = *range.end();
+    let valid_range = minimum.is_finite() && maximum.is_finite() && minimum <= maximum;
+    let span_positive = valid_range && maximum > minimum;
     let previous = *value;
     let enabled = ui.is_enabled();
-    let mut displayed_value = if preserve_declared_default {
+    let mut displayed_value = if preserve_declared_default || !valid_range {
         *value
     } else {
         value.clamp(minimum, maximum)
     };
     let (track_response, numeric_response) = ui
         .horizontal(|ui| {
-            let desired = egui::vec2(ui.available_width().min(180.0).max(96.0), 28.0);
+            let track_width = (ui.available_width() - 72.0).clamp(64.0, 180.0);
+            let desired = egui::vec2(track_width, 28.0);
             let (rect, mut response) =
                 ui.allocate_exact_size(desired, egui::Sense::click_and_drag());
+            let thumb_inset = 7.0_f32.min(rect.width() * 0.25);
+            let track_left = rect.left() + thumb_inset;
+            let track_right = (rect.right() - thumb_inset).max(track_left + 1.0);
+            let track_span = track_right - track_left;
             if response.clicked() {
                 response.request_focus();
             }
-            if response.dragged() || response.clicked() {
+            if valid_range && (response.dragged() || response.clicked()) {
                 if let Some(pointer) = response.interact_pointer_pos() {
-                    let fraction = ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                    let fraction = ((pointer.x - track_left) / track_span).clamp(0.0, 1.0);
                     *value = minimum + (maximum - minimum) * f64::from(fraction);
                 }
             }
-            if response.enabled() && response.has_focus() && maximum > minimum {
+            if response.enabled() && response.has_focus() && span_positive {
                 ui.memory_mut(|memory| {
                     memory.set_focus_lock_filter(
                         response.id,
@@ -518,7 +572,7 @@ fn modern_slider_with_default(
                     *value += delta * step;
                 }
             }
-            if response.enabled() && maximum > minimum {
+            if response.enabled() && span_positive {
                 let step = (maximum - minimum) / 100.0;
                 let access_delta = ui.input(|input| {
                     input.num_accesskit_action_requests(
@@ -537,13 +591,17 @@ fn modern_slider_with_default(
                     {
                         if let Some(egui::accesskit::ActionData::NumericValue(new_value)) =
                             request.data
+                            && new_value.is_finite()
                         {
                             *value = new_value.clamp(minimum, maximum);
                         }
                     }
                 });
             }
-            if response.enabled() && (!preserve_declared_default || *value != previous) {
+            if valid_range
+                && response.enabled()
+                && (!preserve_declared_default || *value != previous)
+            {
                 *value = value.clamp(minimum, maximum);
             }
             if *value != previous {
@@ -554,16 +612,18 @@ fn modern_slider_with_default(
             });
             ui.ctx().accesskit_node_builder(response.id, |builder| {
                 use egui::accesskit::Action;
-                builder.set_min_numeric_value(minimum);
-                builder.set_max_numeric_value(maximum);
-                builder.set_numeric_value_step((maximum - minimum) / 100.0);
-                if enabled {
+                if valid_range {
+                    builder.set_min_numeric_value(minimum);
+                    builder.set_max_numeric_value(maximum);
+                    builder.set_numeric_value_step((maximum - minimum) / 100.0);
+                }
+                if enabled && valid_range {
                     builder.add_action(Action::SetValue);
                 }
-                if enabled && *value < maximum {
+                if enabled && span_positive && *value < maximum {
                     builder.add_action(Action::Increment);
                 }
-                if enabled && *value > minimum {
+                if enabled && span_positive && *value > minimum {
                     builder.add_action(Action::Decrement);
                 }
             });
@@ -575,53 +635,72 @@ fn modern_slider_with_default(
                 ui.visuals().weak_text_color().gamma_multiply(0.55)
             };
             let thumb_fill = if enabled {
-                ui.visuals().panel_fill
+                ui.visuals().window_fill
             } else {
                 ui.visuals().weak_text_color().gamma_multiply(0.55)
             };
-            let track = egui::Rect::from_center_size(
-                rect.center(),
-                egui::vec2(rect.width(), if response.hovered() { 3.0 } else { 2.0 }),
+            let track_height = if response.hovered() || response.dragged() {
+                4.5
+            } else {
+                3.5
+            };
+            let track = egui::Rect::from_min_max(
+                egui::pos2(track_left, rect.center().y - track_height * 0.5),
+                egui::pos2(track_right, rect.center().y + track_height * 0.5),
             );
-            ui.painter().rect_filled(track, 2.0, track_color);
-            let fraction = if maximum > minimum {
+            ui.painter().rect_filled(track, 2.5, track_color);
+            let fraction = if span_positive && value.is_finite() {
                 ((*value - minimum) / (maximum - minimum)).clamp(0.0, 1.0) as f32
             } else {
                 0.0
             };
             let thumb = egui::pos2(
-                egui::lerp(rect.left()..=rect.right(), fraction),
+                egui::lerp(track_left..=track_right, fraction),
                 rect.center().y,
             );
-            ui.painter().line_segment(
-                [track.left_center(), thumb],
-                egui::Stroke::new(2.0, primary),
-            );
-            ui.painter().circle_filled(
-                thumb,
-                if response.hovered() || response.dragged() {
-                    7.0
-                } else {
-                    6.0
-                },
-                thumb_fill,
-            );
+            let active_track =
+                egui::Rect::from_min_max(track.left_top(), egui::pos2(thumb.x, track.bottom()));
+            if active_track.width() > 0.0 {
+                ui.painter().rect_filled(active_track, 2.5, primary);
+            }
+            let thumb_radius = if response.hovered() || response.dragged() {
+                6.5
+            } else {
+                5.5
+            };
+            ui.painter().circle_filled(thumb, thumb_radius, thumb_fill);
+            let ring_color = if response.hovered() || response.dragged() || response.has_focus() {
+                primary
+            } else {
+                visuals.fg_stroke.color
+            };
             ui.painter().circle_stroke(
                 thumb,
-                if response.has_focus() { 7.0 } else { 6.0 },
-                egui::Stroke::new(2.0, visuals.fg_stroke.color),
+                if response.has_focus() {
+                    thumb_radius + 1.0
+                } else {
+                    thumb_radius
+                },
+                egui::Stroke::new(1.8, ring_color),
             );
+            let response = if enabled {
+                response.on_hover_cursor(egui::CursorIcon::PointingHand)
+            } else {
+                response
+            };
             let numeric_value = if enabled {
                 &mut *value
             } else {
                 &mut displayed_value
             };
-            let numeric = ui.add(
-                egui::DragValue::new(numeric_value)
+            let mut drag = egui::DragValue::new(numeric_value);
+            if valid_range {
+                drag = drag
                     .range(range)
                     .clamp_existing_to_range(!preserve_declared_default)
-                    .speed(((maximum - minimum).abs() / 200.0).max(0.01)),
-            );
+                    .speed(((maximum - minimum).abs() / 200.0).max(0.01));
+            }
+            let numeric = ui.add(drag);
             (response, numeric)
         })
         .inner;
