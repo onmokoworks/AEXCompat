@@ -161,6 +161,7 @@ pub(super) struct LiveRenderRequest {
     pub(super) auto_opencl: bool,
     pub(super) output: PathBuf,
     pub(super) write_output_png: bool,
+    pub(super) preview_downsample: u8,
     pub(super) respond: mpsc::Sender<TaskResult>,
     pub(super) identity: DispatchIdentity,
     pub(super) diagnostic_eligible: bool,
@@ -182,10 +183,81 @@ pub(super) struct LiveSessionHandle {
 #[cfg(windows)]
 pub(super) struct DecodedInput {
     path: PathBuf,
+    file_size: u64,
+    modified: Option<std::time::SystemTime>,
     content_sha256: [u8; 32],
     width: u32,
     height: u32,
     rgba: std::sync::Arc<Vec<u8>>,
+    scaled_cache: Option<(u8, u32, u32, std::sync::Arc<Vec<u8>>)>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn downsample_rgba_box(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    divisor: u8,
+) -> (u32, u32, Vec<u8>) {
+    let div = u32::from(divisor);
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4));
+    if div <= 1
+        || width < div * 2
+        || height < div * 2
+        || expected_len.is_none_or(|len| rgba.len() < len)
+    {
+        return (width, height, rgba.to_vec());
+    }
+    let out_w = (width / div).max(1);
+    let out_h = (height / div).max(1);
+    let out_w_usize = out_w as usize;
+    let mut out = vec![0u8; out_w_usize * (out_h as usize) * 4];
+    let block_area = div * div;
+    let half = block_area / 2;
+    let src_stride = (width as usize) * 4;
+    for oy in 0..out_h {
+        let sy0 = oy * div;
+        for ox in 0..out_w {
+            let sx0 = ox * div;
+            let mut sum = [0u32; 4];
+            for dy in 0..div {
+                let row = ((sy0 + dy) as usize) * src_stride;
+                for dx in 0..div {
+                    let offset = row + ((sx0 + dx) as usize) * 4;
+                    sum[0] += u32::from(rgba[offset]);
+                    sum[1] += u32::from(rgba[offset + 1]);
+                    sum[2] += u32::from(rgba[offset + 2]);
+                    sum[3] += u32::from(rgba[offset + 3]);
+                }
+            }
+            let dst = ((oy as usize) * out_w_usize + (ox as usize)) * 4;
+            out[dst] = ((sum[0] + half) / block_area) as u8;
+            out[dst + 1] = ((sum[1] + half) / block_area) as u8;
+            out[dst + 2] = ((sum[2] + half) / block_area) as u8;
+            out[dst + 3] = ((sum[3] + half) / block_area) as u8;
+        }
+    }
+    (out_w, out_h, out)
+}
+
+#[cfg(windows)]
+impl DecodedInput {
+    fn rgba_for_divisor(&mut self, divisor: u8) -> (u32, u32, std::sync::Arc<Vec<u8>>) {
+        if divisor <= 1 {
+            return (self.width, self.height, self.rgba.clone());
+        }
+        if let Some((cached_div, w, h, buf)) = &self.scaled_cache
+            && *cached_div == divisor
+        {
+            return (*w, *h, buf.clone());
+        }
+        let (w, h, scaled) = downsample_rgba_box(&self.rgba, self.width, self.height, divisor);
+        let arc = std::sync::Arc::new(scaled);
+        self.scaled_cache = Some((divisor, w, h, arc.clone()));
+        (w, h, arc)
+    }
 }
 
 #[cfg(windows)]
@@ -264,16 +336,24 @@ impl LiveSessionState {
             .prepared)
     }
 
-    fn decode_input(&mut self, path: &Path) -> Result<&DecodedInput, String> {
-        // The cache key is the file's content hash, not its metadata: the
-        // one-shot path re-decoded every render, so an overwrite that
-        // preserves size and mtime (mtime-keeping tools, coarse filesystem
-        // timestamps) must still invalidate here. Hashing the encoded bytes
-        // per render is cheap next to a decode; only the decode is reused.
-        // The hash streams in bounded chunks, so memory stays flat for any
-        // encoded size and the decoder's own limits keep bounding what is
-        // actually accepted (no encoded-size cap of its own: legitimate
-        // encodings can be larger than the decoded transport cap).
+    fn decode_input(
+        &mut self,
+        path: &Path,
+        verify_content_hash: bool,
+    ) -> Result<&mut DecodedInput, String> {
+        let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+        let file_size = metadata.len();
+        let modified = metadata.modified().ok();
+        let metadata_unchanged = !verify_content_hash
+            && modified.is_some()
+            && self.decoded.as_ref().is_some_and(|cached| {
+                cached.path.as_path() == path
+                    && cached.file_size == file_size
+                    && cached.modified == modified
+            });
+        if metadata_unchanged {
+            return Ok(self.decoded.as_mut().expect("just verified cached"));
+        }
         let content_sha256: [u8; 32] = {
             let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
             let mut hasher = Sha256::new();
@@ -296,13 +376,19 @@ impl LiveSessionState {
             let (width, height) = (decoded.width(), decoded.height());
             self.decoded = Some(DecodedInput {
                 path: path.to_path_buf(),
+                file_size,
+                modified,
                 content_sha256,
                 width,
                 height,
                 rgba: std::sync::Arc::new(decoded.into_rgba8().into_raw()),
+                scaled_cache: None,
             });
+        } else if let Some(cached) = self.decoded.as_mut() {
+            cached.file_size = file_size;
+            cached.modified = modified;
         }
-        Ok(self.decoded.as_ref().expect("just cached"))
+        Ok(self.decoded.as_mut().expect("just cached"))
     }
 }
 
@@ -320,14 +406,16 @@ pub(super) fn live_render(
         InteractiveRenderSession, InteractiveSessionOpen, RenderGpuBackend, RenderPixelFormat,
     };
 
+    let effective_divisor = if request.write_output_png {
+        1
+    } else {
+        request.preview_downsample.clamp(1, 4)
+    };
     let (width, height, rgba, input_content_sha256) = {
-        let decoded = state.decode_input(&request.input_path)?;
-        (
-            decoded.width,
-            decoded.height,
-            decoded.rgba.clone(),
-            decoded.content_sha256,
-        )
+        let decoded = state.decode_input(&request.input_path, request.write_output_png)?;
+        let sha = decoded.content_sha256;
+        let (w, h, buf) = decoded.rgba_for_divisor(effective_divisor);
+        (w, h, buf, sha)
     };
     let dependency_identities: Vec<String> = request
         .dependencies
@@ -560,6 +648,7 @@ pub(super) fn live_render(
                     auto_opencl: false,
                     output: request.output.clone(),
                     write_output_png: request.write_output_png,
+                    preview_downsample: request.preview_downsample,
                     respond: request.respond.clone(),
                     identity: request.identity.clone(),
                     diagnostic_eligible: request.diagnostic_eligible,
@@ -679,4 +768,48 @@ pub(super) fn spawn_live_session_thread(receiver: mpsc::Receiver<LiveCommand>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod downsample_tests {
+    use super::downsample_rgba_box;
+
+    #[test]
+    fn downsample_rgba_box_averages_2x2_and_4x4_blocks_and_preserves_small_images() {
+        // 4x4 image with 4 distinct 2x2 quadrants
+        let mut src = vec![0u8; 4 * 4 * 4];
+        for y in 0..4 {
+            for x in 0..4 {
+                let offset = (y * 4 + x) * 4;
+                let v = if y < 2 && x < 2 {
+                    40
+                } else if y < 2 {
+                    120
+                } else if x < 2 {
+                    200
+                } else {
+                    240
+                };
+                src[offset..offset + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let (w2, h2, half) = downsample_rgba_box(&src, 4, 4, 2);
+        assert_eq!((w2, h2), (2, 2));
+        assert_eq!(&half[0..4], &[40, 40, 40, 255]);
+        assert_eq!(&half[4..8], &[120, 120, 120, 255]);
+        assert_eq!(&half[8..12], &[200, 200, 200, 255]);
+        assert_eq!(&half[12..16], &[240, 240, 240, 255]);
+
+        // 8x8 uniform 100 -> 2x2 uniform 100 at 1/4
+        let uniform = vec![100u8; 8 * 8 * 4];
+        let (w4, h4, quarter) = downsample_rgba_box(&uniform, 8, 8, 4);
+        assert_eq!((w4, h4), (2, 2));
+        assert!(quarter.iter().all(|&b| b == 100));
+
+        // Too small for divisor -> unchanged
+        let tiny = vec![50u8; 3 * 3 * 4];
+        let (wt, ht, out) = downsample_rgba_box(&tiny, 3, 3, 2);
+        assert_eq!((wt, ht), (3, 3));
+        assert_eq!(out, tiny);
+    }
 }

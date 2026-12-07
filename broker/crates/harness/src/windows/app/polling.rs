@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::Instant;
 
 pub(in crate::windows) const LIVE_RENDER_DEBOUNCE: std::time::Duration =
-    std::time::Duration::from_millis(60);
+    std::time::Duration::from_millis(16);
 
 impl HarnessApp {
     pub(in crate::windows) fn queue_parameter_transition(
@@ -56,6 +56,7 @@ impl HarnessApp {
             }
             self.live_render_due = None;
             if let Some(slot) = self.pending_parameter_slot.take() {
+                self.pending_live_render = false;
                 self.render_after_parameter_change = self.live_render && self.input_image.is_some();
                 self.trigger_button(slot);
                 return;
@@ -137,7 +138,7 @@ impl HarnessApp {
         let task_kind = self.task_kind;
         self.busy = false;
         self.rendering = false;
-        if result.diagnostic_eligible {
+        if result.diagnostic_eligible || (!result.success && result.identity.is_some()) {
             if let (Some(identity), Some(operation)) = (&result.identity, &result.operation) {
                 let summary = diagnostic_summary(result.success, &result.body);
                 let details = diagnostic_details(result.success, &result.body);
@@ -432,15 +433,25 @@ impl HarnessApp {
         self.report = inspection_blocker.unwrap_or(result.body);
         self.receiver = None;
         self.task_kind = TaskKind::Generic;
+        let was_render_after_param = self.render_after_parameter_change;
+        self.render_after_parameter_change = false;
         if inspect_selected_aex {
             self.inspect_parameters_async();
         } else if effect_controls_ready && self.mac_dependency_notice().is_none() {
             self.start_live_render_if_ready();
-        } else if self.render_after_parameter_change && result.success {
-            self.render_after_parameter_change = false;
+        } else if was_render_after_param && result.success {
+            self.pending_live_render = false;
             self.quick_render();
-        } else {
-            self.render_after_parameter_change = false;
+        } else if !was_render_after_param
+            && result.operation.as_deref() == Some("render_image")
+            && self.pending_live_render
+            && self.live_render
+            && self.pending_parameter_slot.is_none()
+            && self.current_image_render_ready()
+        {
+            self.pending_live_render = false;
+            self.live_render_due = None;
+            self.quick_render();
         }
     }
 }

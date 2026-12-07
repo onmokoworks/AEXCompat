@@ -910,6 +910,7 @@ fn live_still_primary_reopens_on_same_size_source_change() {
         auto_opencl: false,
         output: scratch.join("first.png"),
         write_output_png: true,
+        preview_downsample: 1,
         respond,
         identity: test_identity(0x11),
         diagnostic_eligible: false,

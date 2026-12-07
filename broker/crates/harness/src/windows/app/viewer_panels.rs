@@ -266,6 +266,31 @@ impl HarnessApp {
                     self.viewer_zoom = 1.0;
                     self.viewer_pan = egui::Vec2::ZERO;
                 }
+                #[cfg(windows)]
+                {
+                    ui.add_space(6.0);
+                    if let Some(resolution) = self.ui_kit.segmented_modes(
+                        ui,
+                        "workspace-preview-resolution",
+                        usize::from(self.preview_resolution),
+                        [
+                            (self.ui_kit.text("Full", "フル"), true),
+                            ("1/2", true),
+                            ("1/4", true),
+                        ],
+                    ) {
+                        let next = resolution as u8;
+                        if next != self.preview_resolution {
+                            self.preview_resolution = next;
+                            if self.live_render
+                                && (self.current_image_render_ready() || self.rendering)
+                            {
+                                self.pending_live_render = true;
+                                self.live_render_due = Some(std::time::Instant::now());
+                            }
+                        }
+                    }
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self
                         .ui_kit
