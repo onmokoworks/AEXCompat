@@ -7,6 +7,7 @@ mod shared_ui;
 #[cfg(any(target_os = "macos", test))]
 mod guest_parameter_transport;
 mod gui_state;
+mod mac_gui_support;
 #[cfg(any(target_os = "macos", test))]
 mod shared_descriptor;
 #[cfg(any(windows, target_os = "macos"))]

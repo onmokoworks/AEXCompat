@@ -110,6 +110,7 @@ pub(super) fn render_input_fingerprint(
     custom_ui_draw: bool,
     custom_ui_click_point: [u16; 2],
     custom_ui_click_color: [f32; 4],
+    negotiate_output: bool,
 ) -> String {
     serde_json::json!({
         "parameters": parameters,
@@ -126,6 +127,7 @@ pub(super) fn render_input_fingerprint(
         "custom_ui_draw": custom_ui_draw,
         "custom_ui_click_point": custom_ui_click_point,
         "custom_ui_click_color": custom_ui_click_color,
+        "negotiate_output": negotiate_output,
     })
     .to_string()
 }

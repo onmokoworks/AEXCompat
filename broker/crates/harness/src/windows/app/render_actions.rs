@@ -163,6 +163,7 @@ impl HarnessApp {
         let host_context = self.host_context.clone();
         let smart = interactive_selection.path.is_smart();
         let pixel_format = self.pixel_format;
+        let negotiate_output = self.negotiate_output;
         let gpu_backend = self.gpu_backend;
         let audio_sidecar = self.audio_input.clone();
         let dependencies = self.approved_dependencies.clone();
@@ -332,6 +333,7 @@ impl HarnessApp {
                     gpu_backend,
                     dependencies,
                     dependency_search_dirs,
+                    negotiate_output,
                 )
             }
             .map_err(|error| interactive_selection_failure(interactive_selection, error.to_string()))?;

@@ -286,13 +286,18 @@ impl HarnessApp {
                         self.smart_render_advertised = Some(capability.smart_render_advertised);
                         self.smart_render_capability = Some(capability);
                         effect_controls_ready = true;
-                        self.status = initial_update_status.unwrap_or_else(|| {
-                            parameter_inspection_status(
-                                inspection_state,
-                                &self.parameters,
-                                self.smart_render,
-                            )
-                        });
+                        self.status = if self.mac_dependency_notice().is_some() {
+                            "Effect Controls loaded, but this AEX cannot render on macOS because it has dependency DLLs."
+                                .into()
+                        } else {
+                            initial_update_status.unwrap_or_else(|| {
+                                parameter_inspection_status(
+                                    inspection_state,
+                                    &self.parameters,
+                                    self.smart_render,
+                                )
+                            })
+                        };
                     }
                     Err(error) => {
                         self.parameters.clear();
@@ -345,7 +350,7 @@ impl HarnessApp {
         self.task_kind = TaskKind::Generic;
         if inspect_selected_aex {
             self.inspect_parameters_async();
-        } else if effect_controls_ready {
+        } else if effect_controls_ready && self.mac_dependency_notice().is_none() {
             self.start_live_render_if_ready();
         } else if self.render_after_parameter_change && result.success {
             self.render_after_parameter_change = false;

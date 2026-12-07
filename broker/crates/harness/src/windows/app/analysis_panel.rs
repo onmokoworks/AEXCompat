@@ -126,6 +126,14 @@ impl HarnessApp {
                     }
                     ui.separator();
                     ui.label(RichText::new(self.ui_kit.text("Session dependency DLLs", "セッション依存DLL")).strong());
+                    if let Some(notice) = self.mac_dependency_notice() {
+                        let message = if self.ui_kit.language_is(super::super::ui::UiLanguage::Japanese) {
+                            &notice.japanese
+                        } else {
+                            &notice.english
+                        };
+                        ui.colored_label(Color32::from_rgb(220, 120, 50), message);
+                    }
                     if self.dependencies.is_empty() {
                         ui.label(self.ui_kit.text("No additional DLLs selected.", "追加DLLは選択されていません。"));
                     }

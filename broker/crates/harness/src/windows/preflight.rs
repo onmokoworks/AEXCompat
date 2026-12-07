@@ -45,6 +45,7 @@ pub(super) struct SessionDependency {
     pub(super) path: PathBuf,
     pub(super) size: u64,
     pub(super) sha256: String,
+    pub(super) origin: crate::mac_gui_support::DependencyOrigin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -281,12 +282,18 @@ pub(super) fn discover_adjacent_imports(
         }
     }
 
-    let mut pending = vec![aex_path.to_path_buf()];
-    let mut visited = std::collections::HashSet::new();
-    let mut dependencies = Vec::new();
+    let mut pending = vec![(
+        aex_path.to_path_buf(),
+        crate::mac_gui_support::DependencyOrigin::NormalImport,
+    )];
+    let mut visited: std::collections::HashMap<
+        String,
+        (usize, crate::mac_gui_support::DependencyOrigin),
+    > = std::collections::HashMap::new();
+    let mut dependencies: Vec<SessionDependency> = Vec::new();
     let mut warnings = std::collections::BTreeMap::new();
     let mut total_dependency_bytes = 0u64;
-    while let Some(module_path) = pending.pop() {
+    while let Some((module_path, module_origin)) = pending.pop() {
         let bytes = read_bounded_pe(&module_path)?;
         let pe = goblin::pe::PE::parse(&bytes).map_err(|error| {
             format!(
@@ -312,7 +319,20 @@ pub(super) fn discover_adjacent_imports(
             else {
                 continue;
             };
-            if !visited.insert(key) {
+            let origin = match (module_origin, kind) {
+                (crate::mac_gui_support::DependencyOrigin::NormalImport, ImportKind::Normal) => {
+                    crate::mac_gui_support::DependencyOrigin::NormalImport
+                }
+                _ => crate::mac_gui_support::DependencyOrigin::DelayImport,
+            };
+            if let Some((existing_index, existing_origin)) = visited.get_mut(&key) {
+                if *existing_origin != crate::mac_gui_support::DependencyOrigin::NormalImport
+                    && origin == crate::mac_gui_support::DependencyOrigin::NormalImport
+                {
+                    *existing_origin = origin;
+                    dependencies[*existing_index].origin = origin;
+                    pending.push((path, origin));
+                }
                 continue;
             }
             if dependencies.len() == MAX_DEPENDENCIES {
@@ -325,12 +345,15 @@ pub(super) fn discover_adjacent_imports(
                 .checked_add(dependency_bytes.len() as u64)
                 .filter(|total| *total <= MAX_DISCOVERY_TOTAL_BYTES)
                 .ok_or("Adjacent dependency graph exceeds the 1 GiB byte limit")?;
+            let index = dependencies.len();
             dependencies.push(SessionDependency {
                 path: path.clone(),
                 size: dependency_bytes.len() as u64,
                 sha256: format!("{:X}", Sha256::digest(&dependency_bytes)),
+                origin,
             });
-            pending.push(path);
+            visited.insert(key, (index, origin));
+            pending.push((path, origin));
         }
     }
     dependencies.sort_by(|left, right| {

@@ -51,6 +51,15 @@ impl HarnessApp {
             }
         });
         ui.separator();
+        if let Some(notice) = self.mac_dependency_notice() {
+            let message = if self.ui_kit.language == UiLanguage::Japanese {
+                &notice.japanese
+            } else {
+                &notice.english
+            };
+            ui.colored_label(egui::Color32::from_rgb(220, 120, 50), message);
+            ui.separator();
+        }
         self.show_effect_chain(ui);
         if self.busy && self.task_kind == TaskKind::InspectParameters {
             ui.horizontal(|ui| {
