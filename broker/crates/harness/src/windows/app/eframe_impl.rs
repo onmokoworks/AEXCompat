@@ -5,177 +5,148 @@ use eframe::egui;
 
 impl HarnessApp {
     fn show_header_panel(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let header_frame = egui::Frame::side_top_panel(&ctx.style())
+            .fill(self.ui_kit.theme.palette.card)
+            .inner_margin(egui::Margin::symmetric(12, 7))
+            .stroke(egui::Stroke::new(1.0, self.ui_kit.theme.palette.border));
+        egui::TopBottomPanel::top("header")
+            .frame(header_frame)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("AEXCompat")
+                            .size(14.5)
+                            .strong()
+                            .color(self.ui_kit.theme.palette.foreground),
+                    );
+                    ui.separator();
+
+                    let aex_ready = self.selection.is_some();
+                    let image_ready = self.input_image.is_some();
+                    let can_render = self.current_image_render_ready();
+
+                    self.ui_kit.status_dot(ui, aex_ready);
                     if self
                         .ui_kit
-                        .segmented_toggle(
+                        .compact_button(
                             ui,
-                            "language-toggle",
-                            self.ui_kit.language_is(UiLanguage::Japanese),
-                            "EN",
-                            "JA",
+                            self.ui_kit.text("Add AEX...", "AEXを追加..."),
+                            self.chain_edit_ready()
+                                && self.effect_chain.len() < MAX_EFFECT_CHAIN_STAGES,
                         )
                         .clicked()
                     {
-                        let language = if self.ui_kit.language_is(UiLanguage::Japanese) {
-                            UiLanguage::English
-                        } else {
-                            UiLanguage::Japanese
-                        };
-                        self.ui_kit.set_language(language);
+                        self.add_chain_effect();
                     }
+                    if aex_ready
+                        && self
+                            .ui_kit
+                            .compact_button(
+                                ui,
+                                self.ui_kit.text("Close", "閉じる"),
+                                self.chain_edit_ready(),
+                            )
+                            .clicked()
+                    {
+                        self.remove_chain_effect();
+                    }
+
+                    ui.separator();
+                    self.ui_kit.status_dot(ui, image_ready);
                     if self
                         .ui_kit
-                        .segmented_toggle(
+                        .compact_button(
                             ui,
-                            "color-mode-toggle",
-                            !self.ui_kit.dark_mode,
-                            "Dark",
-                            "Light",
+                            self.ui_kit.text("Choose image...", "画像を選択..."),
+                            !self.busy,
                         )
                         .clicked()
                     {
-                        self.ui_kit.toggle_color_mode();
+                        self.choose_input(ctx);
                     }
-                    if self.busy {
-                        ui.spinner();
+
+                    ui.separator();
+                    if ui
+                        .scope(|ui| {
+                            self.ui_kit.compact_primary_button(
+                                ui,
+                                self.ui_kit.text("Render", "レンダー"),
+                                can_render,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.quick_render();
                     }
-                    self.licenses
-                        .about_button(ui, self.ui_kit.text("About", "ライセンス"));
-                });
-            });
-            ui.separator();
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                let aex_ready = self.selection.is_some();
-                let image_ready = self.input_image.is_some();
-                let output_ready = self.preview.is_some();
-                let aex_label = if aex_ready {
-                    self.ui_kit.text("1  AEX  SELECTED", "1  AEX  選択済み")
-                } else {
-                    "1  AEX"
-                };
-                self.ui_kit.workflow_label(
-                    ui,
-                    aex_label,
-                    if aex_ready {
-                        self.ui_kit.success_foreground()
-                    } else {
-                        self.ui_kit.muted_foreground()
-                    },
-                );
-                if self
-                    .ui_kit
-                    .compact_button(
-                        ui,
-                        self.ui_kit.text("Add AEX...", "AEXを追加..."),
-                        self.chain_edit_ready()
-                            && self.effect_chain.len() < MAX_EFFECT_CHAIN_STAGES,
-                    )
-                    .clicked()
-                {
-                    self.add_chain_effect();
-                }
-                if self
-                    .ui_kit
-                    .compact_button(
-                        ui,
-                        self.ui_kit.text("Close", "閉じる"),
-                        aex_ready && self.chain_edit_ready(),
-                    )
-                    .clicked()
-                {
-                    self.remove_chain_effect();
-                }
-                ui.separator();
-                let image_label = if image_ready {
-                    self.ui_kit.text("2  INPUT  READY", "2  入力  準備完了")
-                } else {
-                    self.ui_kit.text("2  INPUT", "2  入力")
-                };
-                self.ui_kit.workflow_label(
-                    ui,
-                    image_label,
-                    if image_ready {
-                        self.ui_kit.success_foreground()
-                    } else {
-                        self.ui_kit.muted_foreground()
-                    },
-                );
-                if self
-                    .ui_kit
-                    .compact_button(
-                        ui,
-                        self.ui_kit.text("Choose image...", "画像を選択..."),
-                        !self.busy,
-                    )
-                    .clicked()
-                {
-                    self.choose_input(ctx);
-                    self.viewer_mode = 0;
-                }
-                ui.separator();
-                let output_label = if output_ready {
-                    self.ui_kit.text("3  OUTPUT  READY", "3  出力  準備完了")
-                } else {
-                    self.ui_kit.text("3  RENDER", "3  レンダー")
-                };
-                self.ui_kit.workflow_label(
-                    ui,
-                    output_label,
-                    if output_ready {
-                        self.ui_kit.success_foreground()
-                    } else {
-                        self.ui_kit.muted_foreground()
-                    },
-                );
-                let can_render = self.current_image_render_ready();
-                if ui
-                    .scope(|ui| {
-                        self.ui_kit.compact_primary_button(
+                    if self
+                        .ui_kit
+                        .compact_button(
                             ui,
-                            self.ui_kit.text("Render preview", "プレビューをレンダー"),
+                            self.ui_kit.text("Save PNG...", "PNG保存..."),
                             can_render,
                         )
-                    })
-                    .inner
-                    .clicked()
-                {
-                    self.quick_render();
-                }
-                if self
-                    .ui_kit
-                    .compact_button(
-                        ui,
-                        self.ui_kit.text("Save PNG...", "PNG保存..."),
-                        can_render,
-                    )
-                    .clicked()
-                {
-                    self.render_and_save();
-                }
-                ui.separator();
-                let live_render_changed = self
-                    .ui_kit
-                    .checkbox(
-                        ui,
-                        &mut self.live_render,
-                        self.ui_kit.text("Auto Update", "自動更新"),
-                        true,
-                    )
-                    .changed();
-                if live_render_changed && !self.live_render {
-                    self.pending_live_render = false;
-                    if self.pending_parameter_slot.is_none() {
-                        self.live_render_due = None;
+                        .clicked()
+                    {
+                        self.render_and_save();
                     }
-                }
+                    let live_render_changed = self
+                        .ui_kit
+                        .checkbox(
+                            ui,
+                            &mut self.live_render,
+                            self.ui_kit.text("Auto", "自動更新"),
+                            true,
+                        )
+                        .changed();
+                    if live_render_changed && !self.live_render {
+                        self.pending_live_render = false;
+                        if self.pending_parameter_slot.is_none() {
+                            self.live_render_due = None;
+                        }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self
+                            .ui_kit
+                            .segmented_toggle(
+                                ui,
+                                "language-toggle",
+                                self.ui_kit.language_is(UiLanguage::Japanese),
+                                "EN",
+                                "JA",
+                            )
+                            .clicked()
+                        {
+                            let language = if self.ui_kit.language_is(UiLanguage::Japanese) {
+                                UiLanguage::English
+                            } else {
+                                UiLanguage::Japanese
+                            };
+                            self.ui_kit.set_language(language);
+                        }
+                        if self
+                            .ui_kit
+                            .segmented_toggle(
+                                ui,
+                                "color-mode-toggle",
+                                !self.ui_kit.dark_mode,
+                                "Dark",
+                                "Light",
+                            )
+                            .clicked()
+                        {
+                            self.ui_kit.toggle_color_mode();
+                        }
+                        self.licenses
+                            .about_button(ui, self.ui_kit.text("About", "ライセンス"));
+                        if self.busy {
+                            ui.spinner();
+                        }
+                    });
+                });
             });
-            ui.add_space(8.0);
-        });
     }
 }
 
