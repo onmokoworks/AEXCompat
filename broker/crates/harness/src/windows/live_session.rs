@@ -12,11 +12,18 @@ use std::sync::mpsc;
 use std::{fs, thread};
 
 const INTERACTIVE_CAPABILITY_VERSION: u32 = 1;
+const PF_OUTFLAG2_SUPPORTS_GPU_RENDER_F32: u64 = 1 << 25;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct InspectedRenderCapability {
     pub(super) smart_render_advertised: bool,
     pub(super) out_flags2: u64,
+}
+
+impl InspectedRenderCapability {
+    pub(super) const fn gpu_render_f32_advertised(self) -> bool {
+        self.out_flags2 & PF_OUTFLAG2_SUPPORTS_GPU_RENDER_F32 != 0
+    }
 }
 
 pub(super) fn inspected_render_capability(

@@ -85,6 +85,113 @@ pub(in crate::windows) fn show_aegp_roundtrip_actions(
     )
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::windows) enum GuiRenderRoute {
+    AudioSidecar,
+    ResidentSession,
+    AutoOpenClWithCpuFallback,
+    ExplicitOpenCl,
+    IsolatedWorker,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::windows) struct GuiRenderRouteInput {
+    pub(in crate::windows) windows_host: bool,
+    pub(in crate::windows) smart: bool,
+    pub(in crate::windows) gpu_render_f32_advertised: bool,
+    pub(in crate::windows) gpu_backend: aexcompat_broker::image_render::RenderGpuBackend,
+    pub(in crate::windows) has_audio_sidecar: bool,
+    pub(in crate::windows) has_host_context: bool,
+    pub(in crate::windows) has_custom_ui_action: bool,
+    pub(in crate::windows) has_layer_parameter: bool,
+}
+
+pub(in crate::windows) fn select_gui_render_route(input: GuiRenderRouteInput) -> GuiRenderRoute {
+    use aexcompat_broker::image_render::RenderGpuBackend;
+
+    if input.has_audio_sidecar {
+        return GuiRenderRoute::AudioSidecar;
+    }
+    if input.smart && input.gpu_backend == RenderGpuBackend::OpenCl {
+        return GuiRenderRoute::ExplicitOpenCl;
+    }
+    if input.windows_host
+        && input.smart
+        && input.gpu_backend == RenderGpuBackend::Auto
+        && input.gpu_render_f32_advertised
+    {
+        return GuiRenderRoute::AutoOpenClWithCpuFallback;
+    }
+    if input.windows_host
+        && !input.has_host_context
+        && !input.has_custom_ui_action
+        && input.gpu_backend == RenderGpuBackend::Auto
+        && !input.has_layer_parameter
+    {
+        return GuiRenderRoute::ResidentSession;
+    }
+    GuiRenderRoute::IsolatedWorker
+}
+
+fn should_fallback_auto_opencl_error(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::AlreadyExists
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::PermissionDenied
+    ) {
+        return false;
+    }
+    !error.to_string().contains("frame_deadline")
+}
+
+fn run_auto_opencl_with_cpu_fallback<FOpenCl, FCpu>(
+    requested_pixel_format: aexcompat_broker::image_render::RenderPixelFormat,
+    run_opencl: FOpenCl,
+    run_cpu: FCpu,
+) -> std::io::Result<serde_json::Value>
+where
+    FOpenCl: FnOnce() -> std::io::Result<serde_json::Value>,
+    FCpu: FnOnce() -> std::io::Result<serde_json::Value>,
+{
+    match run_opencl() {
+        Ok(mut report) => {
+            if requested_pixel_format != aexcompat_broker::image_render::RenderPixelFormat::Argb32f
+                && let Some(object) = report.as_object_mut()
+            {
+                let requested_name = match requested_pixel_format {
+                    aexcompat_broker::image_render::RenderPixelFormat::Argb8 => "argb8",
+                    aexcompat_broker::image_render::RenderPixelFormat::Argb16 => "argb16",
+                    aexcompat_broker::image_render::RenderPixelFormat::Argb32f => "argb32f",
+                };
+                object.insert(
+                    "auto_gpu_promoted_from_pixel_format".into(),
+                    serde_json::json!(requested_name),
+                );
+            }
+            Ok(report)
+        }
+        Err(opencl_error) => {
+            if !should_fallback_auto_opencl_error(&opencl_error) {
+                return Err(opencl_error);
+            }
+            let mut cpu_report = run_cpu().map_err(|cpu_error| {
+                std::io::Error::new(
+                    cpu_error.kind(),
+                    format!("{cpu_error} (after auto-OpenCL fallback: {opencl_error})"),
+                )
+            })?;
+            if let Some(object) = cpu_report.as_object_mut() {
+                object.insert(
+                    "auto_gpu_fallback_reason".into(),
+                    serde_json::json!(opencl_error.to_string()),
+                );
+            }
+            Ok(cpu_report)
+        }
+    }
+}
+
 impl HarnessApp {
     pub(in crate::windows) fn render_to(&mut self, output: PathBuf) {
         if !self.chain_edit_ready() {
@@ -221,120 +328,171 @@ impl HarnessApp {
                 "Remove dependencies and runtime folders or disable the audio sidecar before rendering.".into();
             return;
         }
+        let route = select_gui_render_route(GuiRenderRouteInput {
+            windows_host: cfg!(windows),
+            smart,
+            gpu_render_f32_advertised: capability.gpu_render_f32_advertised(),
+            gpu_backend,
+            has_audio_sidecar: audio_sidecar.is_some(),
+            has_host_context: host_context.is_some(),
+            has_custom_ui_action: custom_ui_action.is_some(),
+            has_layer_parameter: parameters.iter().any(|parameter| parameter.kind == "layer"),
+        });
         // The resident-session selector path follows the existing inspection
         // result and explicit GUI override.  SmartFX-capable AEXes must open a
         // Smart session: routing them through Classic RENDER can yield a
         // no-op frame that looks successful (#606). The session transport is
         // Windows-only; other targets always render one-shot.
         #[cfg(windows)]
-        {
-            let live_eligible = host_context.is_none()
-                && custom_ui_action.is_none()
-                && audio_sidecar.is_none()
-                && gpu_backend == aexcompat_broker::image_render::RenderGpuBackend::Auto
-                && !parameters.iter().any(|parameter| parameter.kind == "layer");
-            if live_eligible {
-                let identity = DispatchIdentity {
-                    sha256: hash.clone(),
-                    size: selection_size,
-                };
-                let diagnostic_eligible = self.selection.is_some();
-                let (respond, receiver) = mpsc::channel();
-                let request = LiveRenderRequest {
-                    repository,
-                    plugin_path,
-                    plugin_sha256: hash,
-                    dependencies,
-                    dependency_search_dirs,
-                    parameters,
-                    selection: interactive_selection,
-                    input_path: input,
-                    timing,
-                    pixel_format,
-                    output,
-                    respond,
-                    identity,
-                    diagnostic_eligible,
-                };
-                if self.live_session.is_none() {
-                    let (sender, commands) = mpsc::channel();
-                    spawn_live_session_thread(commands);
-                    self.live_session = Some(LiveSessionHandle { sender });
-                }
-                let sent = self
-                    .live_session
-                    .as_ref()
-                    .expect("session handle just ensured")
-                    .sender
-                    .send(LiveCommand::Render(Box::new(request)));
-                if sent.is_ok() {
-                    self.status = "Rendering through the resident session...".into();
-                    self.rendering = true;
-                    self.receiver = Some(receiver);
-                    self.busy = true;
-                    self.task_kind = TaskKind::Generic;
-                    return;
-                }
-                // The session thread is gone; drop the handle so the next render
-                // starts a fresh one. Nothing rendered on this attempt.
-                self.live_session = None;
-                self.status = "The session thread had exited; press Render to retry.".into();
+        if route == GuiRenderRoute::ResidentSession {
+            let identity = DispatchIdentity {
+                sha256: hash.clone(),
+                size: selection_size,
+            };
+            let diagnostic_eligible = self.selection.is_some();
+            let (respond, receiver) = mpsc::channel();
+            let request = LiveRenderRequest {
+                repository,
+                plugin_path,
+                plugin_sha256: hash,
+                dependencies,
+                dependency_search_dirs,
+                parameters,
+                selection: interactive_selection,
+                input_path: input,
+                timing,
+                pixel_format,
+                output,
+                respond,
+                identity,
+                diagnostic_eligible,
+            };
+            if self.live_session.is_none() {
+                let (sender, commands) = mpsc::channel();
+                spawn_live_session_thread(commands);
+                self.live_session = Some(LiveSessionHandle { sender });
+            }
+            let sent = self
+                .live_session
+                .as_ref()
+                .expect("session handle just ensured")
+                .sender
+                .send(LiveCommand::Render(Box::new(request)));
+            if sent.is_ok() {
+                self.status = "Rendering through the resident session...".into();
+                self.rendering = true;
+                self.receiver = Some(receiver);
+                self.busy = true;
+                self.task_kind = TaskKind::Generic;
                 return;
             }
+            // The session thread is gone; drop the handle so the next render
+            // starts a fresh one. Nothing rendered on this attempt.
+            self.live_session = None;
+            self.status = "The session thread had exited; press Render to retry.".into();
+            return;
         }
         self.status = "Rendering in an isolated worker...".into();
         self.rendering = true;
         self.spawn_native("render_image", move || {
-            let report = if let Some(audio) = audio_sidecar {
-                aexcompat_broker::image_render::render_experimental_image_with_audio_sidecar(
-                    &repository,
-                    &plugin_path,
-                    &hash,
-                    &input,
-                    &audio,
-                    &output,
-                    &parameters,
-                    timing,
-                )
-            } else if smart
-                && pixel_format == aexcompat_broker::image_render::RenderPixelFormat::Argb32f
-                && gpu_backend == aexcompat_broker::image_render::RenderGpuBackend::OpenCl
-            {
-                // The explicit OpenCL GUI choice uses the same active-driver
-                // policy and authenticated preflight as the shipping CLI. An
-                // unavailable/ambiguous driver fails explicitly; it never
-                // becomes a policy-free GPU launch or a silent CPU success.
-                crate::worker_backend::render_experimental_image_with_auto_opencl_policy(
-                    &repository,
-                    &plugin_path,
-                    &hash,
-                    &input,
-                    &output,
-                    &parameters,
-                    timing,
-                    host_context.as_ref(),
-                    custom_ui_action,
-                    dependencies,
-                    dependency_search_dirs,
-                )
-            } else {
-                crate::worker_backend::render_experimental_image_with_approved_dependencies_and_search_dirs(
-                    &repository,
-                    &plugin_path,
-                    &hash,
-                    &input,
-                    &output,
-                    &parameters,
-                    timing,
-                    smart,
-                    pixel_format,
-                    host_context.as_ref(),
-                    custom_ui_action,
-                    gpu_backend,
-                    dependencies,
-                    dependency_search_dirs,
-                    negotiate_output,
-                )
+            let report = match route {
+                GuiRenderRoute::AudioSidecar => {
+                    let audio = audio_sidecar.expect("audio sidecar checked by route");
+                    aexcompat_broker::image_render::render_experimental_image_with_audio_sidecar(
+                        &repository,
+                        &plugin_path,
+                        &hash,
+                        &input,
+                        &audio,
+                        &output,
+                        &parameters,
+                        timing,
+                    )
+                }
+                GuiRenderRoute::ExplicitOpenCl => {
+                    // The explicit OpenCL GUI choice uses the same active-driver
+                    // policy and authenticated preflight as the shipping CLI (at
+                    // 32-bit float as required by PF_Cmd_SMART_RENDER_GPU). An
+                    // unavailable/ambiguous driver fails explicitly; it never
+                    // becomes a policy-free GPU launch or a silent CPU success.
+                    crate::worker_backend::render_experimental_image_with_auto_opencl_policy(
+                        &repository,
+                        &plugin_path,
+                        &hash,
+                        &input,
+                        &output,
+                        &parameters,
+                        timing,
+                        host_context.as_ref(),
+                        custom_ui_action,
+                        dependencies,
+                        dependency_search_dirs,
+                    )
+                }
+                GuiRenderRoute::AutoOpenClWithCpuFallback => {
+                    // GPU-capable SmartFX plug-ins (PF_OutFlag2_SUPPORTS_GPU_RENDER_F32,
+                    // e.g. Fast Grain.aex) require GPU acceleration on Windows. Try the
+                    // shipping authenticated OpenCL route first, and fall back explicitly
+                    // to CPU unless the error is a caller/filesystem/deadline failure.
+                    let opencl_dependencies = dependencies.clone();
+                    let opencl_search_dirs = dependency_search_dirs.clone();
+                    run_auto_opencl_with_cpu_fallback(
+                        pixel_format,
+                        || {
+                            crate::worker_backend::render_experimental_image_with_auto_opencl_policy(
+                                &repository,
+                                &plugin_path,
+                                &hash,
+                                &input,
+                                &output,
+                                &parameters,
+                                timing,
+                                host_context.as_ref(),
+                                custom_ui_action,
+                                opencl_dependencies,
+                                opencl_search_dirs,
+                            )
+                        },
+                        || {
+                            crate::worker_backend::render_experimental_image_with_approved_dependencies_and_search_dirs(
+                                &repository,
+                                &plugin_path,
+                                &hash,
+                                &input,
+                                &output,
+                                &parameters,
+                                timing,
+                                smart,
+                                pixel_format,
+                                host_context.as_ref(),
+                                custom_ui_action,
+                                aexcompat_broker::image_render::RenderGpuBackend::Cpu,
+                                dependencies,
+                                dependency_search_dirs,
+                                negotiate_output,
+                            )
+                        },
+                    )
+                }
+                GuiRenderRoute::ResidentSession | GuiRenderRoute::IsolatedWorker => {
+                    crate::worker_backend::render_experimental_image_with_approved_dependencies_and_search_dirs(
+                        &repository,
+                        &plugin_path,
+                        &hash,
+                        &input,
+                        &output,
+                        &parameters,
+                        timing,
+                        smart,
+                        pixel_format,
+                        host_context.as_ref(),
+                        custom_ui_action,
+                        gpu_backend,
+                        dependencies,
+                        dependency_search_dirs,
+                        negotiate_output,
+                    )
+                }
             }
             .map_err(|error| interactive_selection_failure(interactive_selection, error.to_string()))?;
             let mut report = report;
@@ -643,5 +801,187 @@ impl HarnessApp {
                 None,
             ))
         });
+    }
+}
+
+#[cfg(test)]
+mod render_route_tests {
+    use super::*;
+    use crate::windows::live_session::{InspectedRenderCapability, inspected_render_capability};
+    use aexcompat_broker::image_render::RenderGpuBackend;
+
+    #[test]
+    fn inspected_capability_detects_gpu_render_f32_flag() {
+        let gpu_report = serde_json::json!({
+            "worker_diagnostics": {
+                "advertised_out_flags2": 0x0A20_1408_u64,
+                "smart_render_advertised": true,
+            }
+        });
+        let gpu_cap = inspected_render_capability(&gpu_report).expect("valid GPU capability");
+        assert!(gpu_cap.smart_render_advertised);
+        assert!(gpu_cap.gpu_render_f32_advertised());
+
+        let cpu_only = InspectedRenderCapability {
+            smart_render_advertised: true,
+            out_flags2: 1 << 10,
+        };
+        assert!(!cpu_only.gpu_render_f32_advertised());
+    }
+
+    #[test]
+    fn gui_render_route_auto_dispatches_opencl_for_gpu_capable_smartfx_on_windows() {
+        let base = GuiRenderRouteInput {
+            windows_host: true,
+            smart: true,
+            gpu_render_f32_advertised: true,
+            gpu_backend: RenderGpuBackend::Auto,
+            has_audio_sidecar: false,
+            has_host_context: false,
+            has_custom_ui_action: false,
+            has_layer_parameter: false,
+        };
+        assert_eq!(
+            select_gui_render_route(base),
+            GuiRenderRoute::AutoOpenClWithCpuFallback
+        );
+        // Host context / custom UI / layer parameter still use AutoOpenClWithCpuFallback for GPU SmartFX
+        assert_eq!(
+            select_gui_render_route(GuiRenderRouteInput {
+                has_host_context: true,
+                ..base
+            }),
+            GuiRenderRoute::AutoOpenClWithCpuFallback
+        );
+        // Explicit CPU / CUDA / DirectX bypasses auto-OpenCL
+        for backend in [
+            RenderGpuBackend::Cpu,
+            RenderGpuBackend::Cuda,
+            RenderGpuBackend::DirectX,
+        ] {
+            assert_eq!(
+                select_gui_render_route(GuiRenderRouteInput {
+                    gpu_backend: backend,
+                    ..base
+                }),
+                GuiRenderRoute::IsolatedWorker
+            );
+        }
+        // Classic (smart = false) never routes to GPU even if bit 25 is set
+        assert_eq!(
+            select_gui_render_route(GuiRenderRouteInput {
+                smart: false,
+                ..base
+            }),
+            GuiRenderRoute::ResidentSession
+        );
+        assert_eq!(
+            select_gui_render_route(GuiRenderRouteInput {
+                smart: false,
+                gpu_backend: RenderGpuBackend::OpenCl,
+                ..base
+            }),
+            GuiRenderRoute::IsolatedWorker
+        );
+        // Non-GPU SmartFX on Windows stays on the resident session unless context/UI/layer forces isolated
+        assert_eq!(
+            select_gui_render_route(GuiRenderRouteInput {
+                gpu_render_f32_advertised: false,
+                ..base
+            }),
+            GuiRenderRoute::ResidentSession
+        );
+        assert_eq!(
+            select_gui_render_route(GuiRenderRouteInput {
+                gpu_render_f32_advertised: false,
+                has_layer_parameter: true,
+                ..base
+            }),
+            GuiRenderRoute::IsolatedWorker
+        );
+        // Explicit OpenCL routes directly to ExplicitOpenCl regardless of depth selection
+        assert_eq!(
+            select_gui_render_route(GuiRenderRouteInput {
+                gpu_render_f32_advertised: false,
+                gpu_backend: RenderGpuBackend::OpenCl,
+                ..base
+            }),
+            GuiRenderRoute::ExplicitOpenCl
+        );
+        // Non-Windows hosts do not enter Windows auto-OpenCL or resident session
+        assert_eq!(
+            select_gui_render_route(GuiRenderRouteInput {
+                windows_host: false,
+                ..base
+            }),
+            GuiRenderRoute::IsolatedWorker
+        );
+        // Audio sidecar always selects AudioSidecar
+        assert_eq!(
+            select_gui_render_route(GuiRenderRouteInput {
+                smart: false,
+                gpu_render_f32_advertised: false,
+                has_audio_sidecar: true,
+                ..base
+            }),
+            GuiRenderRoute::AudioSidecar
+        );
+    }
+
+    #[test]
+    fn auto_opencl_fallback_preserves_provenance_and_errors() {
+        use aexcompat_broker::image_render::RenderPixelFormat;
+
+        // OpenCL success records promoted pixel format when requested format was 8 bpc
+        let promoted = run_auto_opencl_with_cpu_fallback(
+            RenderPixelFormat::Argb8,
+            || Ok(serde_json::json!({"gpu_render_dispatched": true})),
+            || panic!("CPU fallback must not run when OpenCL succeeds"),
+        )
+        .expect("OpenCL success");
+        assert_eq!(promoted["auto_gpu_promoted_from_pixel_format"], "argb8");
+
+        // OpenCL unavailable falls back to CPU and records fallback reason
+        let fallback = run_auto_opencl_with_cpu_fallback(
+            RenderPixelFormat::Argb8,
+            || Err(std::io::Error::other("no OpenCL ICD")),
+            || Ok(serde_json::json!({"gpu_render_dispatched": false})),
+        )
+        .expect("CPU fallback success");
+        assert_eq!(fallback["auto_gpu_fallback_reason"], "no OpenCL ICD");
+
+        // Non-object JSON from CPU fallback is not destroyed
+        let non_object = run_auto_opencl_with_cpu_fallback(
+            RenderPixelFormat::Argb8,
+            || Err(std::io::Error::other("no OpenCL ICD")),
+            || Ok(serde_json::json!("raw-status")),
+        )
+        .expect("non-object preserved");
+        assert_eq!(non_object, serde_json::json!("raw-status"));
+
+        // When both OpenCL and CPU fail, both errors are preserved
+        let combined = run_auto_opencl_with_cpu_fallback(
+            RenderPixelFormat::Argb8,
+            || Err(std::io::Error::other("opencl preflight failed")),
+            || Err(std::io::Error::other("cpu render failed")),
+        )
+        .expect_err("combined error");
+        let msg = combined.to_string();
+        assert!(msg.contains("cpu render failed"));
+        assert!(msg.contains("opencl preflight failed"));
+
+        // TimedOut / AlreadyExists / frame_deadline must NOT retry on CPU
+        for err in [
+            std::io::Error::new(std::io::ErrorKind::AlreadyExists, "output exists"),
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out"),
+            std::io::Error::other("worker hit frame_deadline"),
+        ] {
+            let result = run_auto_opencl_with_cpu_fallback(
+                RenderPixelFormat::Argb8,
+                || Err(err),
+                || panic!("CPU fallback must not run for non-fallbackable errors"),
+            );
+            assert!(result.is_err());
+        }
     }
 }
