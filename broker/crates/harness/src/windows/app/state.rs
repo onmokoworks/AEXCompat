@@ -152,6 +152,8 @@ pub(in crate::windows) struct HarnessApp {
     pub(in crate::windows) reference_preview: Option<egui::TextureHandle>,
     pub(in crate::windows) viewer_open: bool,
     pub(in crate::windows) viewer_mode: u8,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::windows) preview_resolution: u8,
     pub(in crate::windows) viewer_zoom: f32,
     pub(in crate::windows) viewer_pan: egui::Vec2,
     pub(in crate::windows) show_analysis_panel: bool,
@@ -242,6 +244,7 @@ impl HarnessApp {
             reference_preview: None,
             viewer_open: false,
             viewer_mode: 0,
+            preview_resolution: 0,
             viewer_zoom: 1.0,
             viewer_pan: egui::Vec2::ZERO,
             show_analysis_panel: true,

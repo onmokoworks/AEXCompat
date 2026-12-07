@@ -1703,13 +1703,17 @@ impl InteractiveRenderSession {
                     },
                     "passed": true,
                 });
-                report["visual_diagnostics"] = visual_diagnostics::inspect(
-                    Some(rgba),
-                    (self.width, self.height),
-                    &pixels,
-                    (frame_width, frame_height),
-                    self.pixel_format,
-                );
+                report["visual_diagnostics"] = if output_path.is_some() {
+                    visual_diagnostics::inspect(
+                        Some(rgba),
+                        (self.width, self.height),
+                        &pixels,
+                        (frame_width, frame_height),
+                        self.pixel_format,
+                    )
+                } else {
+                    json!({ "skipped": "live_preview" })
+                };
                 annotate_interactive_selection(&mut report, self.selection);
                 Ok(InteractiveRenderOutput {
                     report,

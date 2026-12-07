@@ -240,6 +240,8 @@ impl HarnessApp {
         // A render attempt owns the output state. Once inputs or controls
         // request a new frame, the previous frame is no longer authoritative.
         let preserve_compare = self.viewer_mode == 2 && self.input_preview.is_some();
+        #[cfg(windows)]
+        let kept_preview = (!write_output_png).then(|| self.preview.take()).flatten();
         self.clear_render_output();
         self.viewer_mode = if preserve_compare { 2 } else { 1 };
         let interactive_selection = match selected_interactive_session_selection(
@@ -356,7 +358,16 @@ impl HarnessApp {
                 sha256: hash.clone(),
                 size: selection_size,
             };
-            let diagnostic_eligible = self.selection.is_some();
+            let diagnostic_eligible = self.selection.is_some() && write_output_png;
+            let preview_downsample = if write_output_png {
+                1
+            } else {
+                match self.preview_resolution {
+                    1 => 2,
+                    2 => 4,
+                    _ => 1,
+                }
+            };
             let (respond, receiver) = mpsc::channel();
             let auto_opencl = smart
                 && gpu_backend == aexcompat_broker::image_render::RenderGpuBackend::Auto
@@ -376,6 +387,7 @@ impl HarnessApp {
                 auto_opencl,
                 output,
                 write_output_png,
+                preview_downsample,
                 respond,
                 identity,
                 diagnostic_eligible,
@@ -392,6 +404,7 @@ impl HarnessApp {
                 .sender
                 .send(LiveCommand::Render(Box::new(request)));
             if sent.is_ok() {
+                self.preview = kept_preview;
                 self.status = "Rendering through the resident session...".into();
                 self.rendering = true;
                 self.receiver = Some(receiver);

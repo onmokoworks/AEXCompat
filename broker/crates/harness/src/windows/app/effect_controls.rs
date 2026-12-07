@@ -89,12 +89,14 @@ impl HarnessApp {
                 "Button dispatch is unavailable in this backend."
             },
         };
+        let controls_busy =
+            self.busy && !(self.rendering && self.task_kind != TaskKind::RenderChain);
         let output = crate::shared_ui::show_effect_controls_with_custom_ui(
             ui,
             &mut self.parameters,
             &self.parameter_defaults,
             &mut self.collapsed_groups,
-            self.busy,
+            controls_busy,
             crate::shared_ui::EffectControlCapabilities {
                 choose_layer: true,
                 trigger_button: true,
@@ -163,7 +165,12 @@ impl HarnessApp {
             }
         }
         if controls_changed {
-            self.clear_render_output();
+            if self.live_render && self.input_image.is_some() {
+                self.output_image = None;
+                self.pixel_comparison = None;
+            } else {
+                self.clear_render_output();
+            }
         }
     }
 }
