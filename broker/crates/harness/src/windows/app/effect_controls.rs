@@ -89,7 +89,7 @@ impl HarnessApp {
                 "Button dispatch is unavailable in this backend."
             },
         };
-        let output = crate::shared_ui::show_effect_controls(
+        let output = crate::shared_ui::show_effect_controls_with_custom_ui(
             ui,
             &mut self.parameters,
             &self.parameter_defaults,
@@ -100,6 +100,7 @@ impl HarnessApp {
                 trigger_button: true,
             },
             text,
+            Some(&self.custom_ui_surfaces),
         );
         let mut controls_changed = false;
         for intent in output.intents {
@@ -143,6 +144,21 @@ impl HarnessApp {
                             controls_changed = true;
                         }
                     }
+                }
+                crate::shared_ui::EffectControlIntent::CustomUiDraw { slot, size } => {
+                    self.dispatch_custom_ui_draw(slot, size);
+                }
+                crate::shared_ui::EffectControlIntent::CustomUiClick { slot, size, point } => {
+                    self.dispatch_custom_ui_click(slot, size, point);
+                }
+                crate::shared_ui::EffectControlIntent::CustomUiDrag {
+                    slot,
+                    size,
+                    start,
+                    end,
+                    steps,
+                } => {
+                    self.dispatch_custom_ui_drag(slot, size, start, end, steps);
                 }
             }
         }

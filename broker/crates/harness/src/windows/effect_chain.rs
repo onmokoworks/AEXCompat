@@ -143,6 +143,8 @@ impl HarnessApp {
         }
         self.save_active_effect();
         self.close_live_session();
+        self.custom_ui_surfaces.clear();
+        self.pending_custom_ui_draw = None;
         self.active_effect = index;
         self.restore_effect(self.effect_chain[index].editor.clone());
         self.pending_parameter_slot = None;

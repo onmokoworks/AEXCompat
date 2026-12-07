@@ -105,13 +105,66 @@ int parse_l2_modes(int argc, wchar_t** argv, InvocationState& target,
       std::wstring(argv[1]) == L"--l2-ui-keydown";
   target.ui_mouse_exited_mode = (argc == 4 || argc == 5) &&
       std::wstring(argv[1]) == L"--l2-ui-mouse-exited";
+  target.custom_ui_interact_mode = (argc == 5 || argc == 6) &&
+      std::wstring(argv[1]) == L"--l2-custom-ui-interact";
   target.ui_event_assignment_mode =
       ((target.adjust_cursor_mode || target.draw_event_mode || target.ui_lifecycle_mode ||
         target.ui_idle_mode || target.ui_mouse_exited_mode) && argc == 5) ||
-      ((target.click_event_mode || target.drag_event_mode || target.ui_keydown_mode) && argc == 6);
+      ((target.click_event_mode || target.drag_event_mode || target.ui_keydown_mode ||
+        target.custom_ui_interact_mode) && argc == 6);
   if (target.ui_event_assignment_mode &&
       (!hooks.parse_parameter_payload ||
        !hooks.parse_parameter_payload(argv[argc - 1], target.ui_event_assignments))) return 3;
+  if (target.custom_ui_interact_mode) {
+    const std::wstring spec(argv[4]);
+    int consumed = 0;
+    const auto valid_slot = [&](int32_t slot) {
+      return slot >= 1 && (hooks.max_params == 0 ||
+                           slot <= static_cast<int32_t>(hooks.max_params));
+    };
+    const auto valid_surface = [](int32_t w, int32_t h) {
+      return w >= 16 && w <= 2048 && h >= 16 && h <= 2048;
+    };
+    if (spec.rfind(L"draw,", 0) == 0) {
+      if (swscanf_s(spec.c_str(), L"draw,%d,%d,%d%n",
+                    &target.custom_ui_target_slot, &target.custom_ui_surface_width,
+                    &target.custom_ui_surface_height, &consumed) != 3 ||
+          static_cast<std::size_t>(consumed) != spec.size() ||
+          !valid_slot(target.custom_ui_target_slot) ||
+          !valid_surface(target.custom_ui_surface_width, target.custom_ui_surface_height))
+        return 3;
+    } else if (spec.rfind(L"click,", 0) == 0) {
+      if (swscanf_s(spec.c_str(), L"click,%d,%d,%d,%d,%d%n",
+                    &target.custom_ui_target_slot, &target.custom_ui_surface_width,
+                    &target.custom_ui_surface_height, &target.click_x, &target.click_y,
+                    &consumed) != 5 ||
+          static_cast<std::size_t>(consumed) != spec.size() ||
+          !valid_slot(target.custom_ui_target_slot) ||
+          !valid_surface(target.custom_ui_surface_width, target.custom_ui_surface_height) ||
+          target.click_x < 0 || target.click_x > 8192 ||
+          target.click_y < 0 || target.click_y > 8192)
+        return 3;
+      target.custom_ui_interact_click = true;
+    } else if (spec.rfind(L"drag,", 0) == 0) {
+      if (swscanf_s(spec.c_str(), L"drag,%d,%d,%d,%d,%d,%d,%d,%d%n",
+                    &target.custom_ui_target_slot, &target.custom_ui_surface_width,
+                    &target.custom_ui_surface_height, &target.click_x, &target.click_y,
+                    &target.drag_end_x, &target.drag_end_y, &target.drag_steps,
+                    &consumed) != 8 ||
+          static_cast<std::size_t>(consumed) != spec.size() ||
+          !valid_slot(target.custom_ui_target_slot) ||
+          !valid_surface(target.custom_ui_surface_width, target.custom_ui_surface_height) ||
+          target.click_x < 0 || target.click_x > 8192 ||
+          target.click_y < 0 || target.click_y > 8192 ||
+          target.drag_end_x < 0 || target.drag_end_x > 8192 ||
+          target.drag_end_y < 0 || target.drag_end_y > 8192 ||
+          target.drag_steps < 1 || target.drag_steps > 32)
+        return 3;
+      target.custom_ui_interact_drag = true;
+    } else {
+      return 3;
+    }
+  }
   if (target.click_event_mode) {
     float red{}, green{}, blue{}, alpha{};
     if (swscanf_s(argv[4], L"%d,%d,%f,%f,%f,%f", &target.click_x, &target.click_y,
@@ -137,7 +190,8 @@ int parse_l2_modes(int argc, wchar_t** argv, InvocationState& target,
       target.cleanup_contained_params_only_mode ||
       target.auto_dialog_mode || target.adjust_cursor_mode || target.draw_event_mode ||
       target.click_event_mode || target.drag_event_mode || target.ui_lifecycle_mode ||
-      target.ui_idle_mode || target.ui_keydown_mode || target.ui_mouse_exited_mode;
+      target.ui_idle_mode || target.ui_keydown_mode || target.ui_mouse_exited_mode ||
+      target.custom_ui_interact_mode;
   if (!target.user_changed_mode && !target.update_params_ui_mode &&
       !target.aegp_init_mode && !target.skip_about_mode &&
       (argc != 4 || std::wstring(argv[1]) != L"--l2")) return 2;

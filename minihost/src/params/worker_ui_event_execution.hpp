@@ -38,6 +38,12 @@ struct Request {
   uint32_t keydown_code{};
   uint32_t keydown_modifiers{};
   int32_t window_type{};
+  bool custom_ui_interact{};
+  bool interact_click{};
+  bool interact_drag{};
+  int32_t target_slot{1};
+  int32_t surface_width{203};
+  int32_t surface_height{203};
   void* context_slot{};
   void* ui_context{};
   intptr_t* plugin_state{};
@@ -67,6 +73,13 @@ struct Result {
   bool drag_requested{};
   uint32_t drag_calls{};
   bool drag_terminated{};
+  bool has_updated_arbitrary_summary{};
+  std::string updated_arbitrary_summary;
+  bool follow_up_draw_dispatched{};
+  int32_t follow_up_draw_error{};
+  int32_t target_slot{1};
+  int32_t surface_width{203};
+  int32_t surface_height{203};
 };
 
 bool dispatch(const Request&, const Hooks&, Result&);
@@ -83,6 +96,38 @@ struct CustomUiRegistration {
   int32_t preview_width{};
   int32_t preview_height{};
   int32_t preview_alignment{};
+};
+
+inline constexpr std::size_t kMaxDrawbotCommands = 2048;
+
+enum class DrawbotPathSegmentKind : uint8_t {
+  MoveTo,
+  LineTo,
+  CurveTo,
+  Rect,
+  Arc,
+  Close,
+};
+
+struct DrawbotPathSegment {
+  DrawbotPathSegmentKind kind{};
+  std::array<float, 6> params{};
+};
+
+enum class DrawbotCommandKind : uint8_t {
+  PaintRect,
+  FillPath,
+  StrokePath,
+  OverlayStrokePath,
+};
+
+struct DrawbotCommand {
+  DrawbotCommandKind kind{};
+  std::array<float, 4> color{};
+  std::array<float, 4> rect{};
+  float stroke_width{};
+  int32_t fill_type{};
+  std::vector<DrawbotPathSegment> segments;
 };
 
 // Custom-UI / Drawbot / App suite telemetry (issue #126 Phase D): the
@@ -129,6 +174,10 @@ struct CustomUiTelemetry {
   std::array<int32_t, 4> render_ui_lifecycle_errors{-1, -1, -1, -1};
   bool render_ui_context_closed{};
   std::vector<std::array<float, 4>> drawbot_fill_colors;
+  std::vector<DrawbotCommand> drawbot_commands;
+  bool drawbot_commands_truncated{};
+  uint32_t drawbot_surface_state_depth{};
+  int32_t drawbot_surface_aa_policy{};
 };
 CustomUiTelemetry& custom_ui_telemetry();
 

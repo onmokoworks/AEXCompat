@@ -55,6 +55,39 @@ auto& g_app_invalidated_rect = g_custom_ui_telemetry.app_invalidated_rect;
 auto& g_ui_coordinate_transform_calls = g_custom_ui_telemetry.ui_coordinate_transform_calls;
 auto& g_render_ui_context_active = g_custom_ui_telemetry.render_ui_context_active;
 auto& g_drawbot_fill_colors = g_custom_ui_telemetry.drawbot_fill_colors;
+auto& g_drawbot_commands = g_custom_ui_telemetry.drawbot_commands;
+auto& g_drawbot_commands_truncated = g_custom_ui_telemetry.drawbot_commands_truncated;
+auto& g_surface_state_depth = g_custom_ui_telemetry.drawbot_surface_state_depth;
+auto& g_surface_aa_policy = g_custom_ui_telemetry.drawbot_surface_aa_policy;
+
+using DrawbotPathSegment =
+    aexcompat::worker_runtime::ui_event_execution::DrawbotPathSegment;
+using DrawbotPathSegmentKind =
+    aexcompat::worker_runtime::ui_event_execution::DrawbotPathSegmentKind;
+using DrawbotCommand =
+    aexcompat::worker_runtime::ui_event_execution::DrawbotCommand;
+using DrawbotCommandKind =
+    aexcompat::worker_runtime::ui_event_execution::DrawbotCommandKind;
+
+void record_drawbot_command(DrawbotCommand command) {
+  if (g_drawbot_commands.size() >=
+      aexcompat::worker_runtime::ui_event_execution::kMaxDrawbotCommands) {
+    g_drawbot_commands_truncated = true;
+    return;
+  }
+  g_drawbot_commands.push_back(std::move(command));
+}
+
+bool valid_color4(const float* color) {
+  return color && std::all_of(color, color + 4, [](float value) {
+    return std::isfinite(value);
+  });
+}
+
+std::array<float, 4> clamp_color4(const float* color) {
+  return {std::clamp(color[0], 0.0f, 1.0f), std::clamp(color[1], 0.0f, 1.0f),
+          std::clamp(color[2], 0.0f, 1.0f), std::clamp(color[3], 0.0f, 1.0f)};
+}
 }  // namespace
 
 // Retained custom-UI callback-ABI state (issue #126 Phase D): the opaque
@@ -74,6 +107,7 @@ struct DrawbotObject {
   std::array<float, 4> rect{};
   float pen_size{};
   uint32_t path_points{};
+  std::vector<DrawbotPathSegment> segments;
 };
 std::unordered_map<void*, std::unique_ptr<DrawbotObject>> g_drawbot_objects;
 
@@ -128,7 +162,8 @@ int32_t new_drawbot_object(DrawbotObjectKind kind, void** output) {
   return 0;
 }
 int32_t __cdecl drawbot_new_pen(void* supplier, const float* color, float size, void** pen) {
-  if (supplier != &g_drawbot_supplier || !color || !std::isfinite(size) || size <= 0) return 4;
+  if (supplier != &g_drawbot_supplier || !valid_color4(color) || !std::isfinite(size) || size <= 0)
+    return 4;
   const int32_t error = new_drawbot_object(DrawbotObjectKind::Pen, pen);
   if (!error) {
     std::copy_n(color, 4, g_drawbot_objects[*pen]->color.begin());
@@ -137,7 +172,7 @@ int32_t __cdecl drawbot_new_pen(void* supplier, const float* color, float size, 
   return error;
 }
 int32_t __cdecl drawbot_new_brush(void* supplier, const float* color, void** brush) {
-  if (supplier != &g_drawbot_supplier || !color) return 4;
+  if (supplier != &g_drawbot_supplier || !valid_color4(color)) return 4;
   const int32_t error = new_drawbot_object(DrawbotObjectKind::Brush, brush);
   if (!error) std::copy_n(color, 4, g_drawbot_objects[*brush]->color.begin());
   return error;
@@ -157,29 +192,104 @@ int32_t __cdecl drawbot_add_rect(void* path, const float* rect) {
   if (found == g_drawbot_objects.end() || found->second->kind != DrawbotObjectKind::Path || !rect)
     return 4;
   if (!std::all_of(rect, rect + 4, [](float value) { return std::isfinite(value); }) ||
-      rect[2] < 0 || rect[3] < 0) return 4;
+      rect[2] < 0 || rect[3] < 0 || found->second->segments.size() >= 4096) return 4;
   std::copy_n(rect, 4, found->second->rect.begin());
+  found->second->segments.push_back(
+      {DrawbotPathSegmentKind::Rect, {rect[0], rect[1], rect[2], rect[3], 0.0f, 0.0f}});
+  return 0;
+}
+int32_t __cdecl drawbot_path_move_to(void* path, float x, float y) {
+  const auto found = g_drawbot_objects.find(path);
+  if (found == g_drawbot_objects.end() || found->second->kind != DrawbotObjectKind::Path ||
+      !std::isfinite(x) || !std::isfinite(y) || found->second->path_points >= 4096 ||
+      found->second->segments.size() >= 4096) return 4;
+  ++found->second->path_points;
+  found->second->segments.push_back(
+      {DrawbotPathSegmentKind::MoveTo, {x, y, 0.0f, 0.0f, 0.0f, 0.0f}});
+  return 0;
+}
+int32_t __cdecl drawbot_path_line_to(void* path, float x, float y) {
+  const auto found = g_drawbot_objects.find(path);
+  if (found == g_drawbot_objects.end() || found->second->kind != DrawbotObjectKind::Path ||
+      !std::isfinite(x) || !std::isfinite(y) || found->second->path_points >= 4096 ||
+      found->second->segments.size() >= 4096) return 4;
+  ++found->second->path_points;
+  found->second->segments.push_back(
+      {DrawbotPathSegmentKind::LineTo, {x, y, 0.0f, 0.0f, 0.0f, 0.0f}});
+  return 0;
+}
+int32_t __cdecl drawbot_path_add_curve_to(void* path, const float* pt1,
+                                          const float* pt2, const float* pt3) {
+  const auto found = g_drawbot_objects.find(path);
+  if (found == g_drawbot_objects.end() || found->second->kind != DrawbotObjectKind::Path ||
+      !pt1 || !pt2 || !pt3 || found->second->path_points >= 4096 ||
+      found->second->segments.size() >= 4096) return 4;
+  const std::array<float, 6> coords{pt1[0], pt1[1], pt2[0], pt2[1], pt3[0], pt3[1]};
+  if (!std::all_of(coords.begin(), coords.end(), [](float v) { return std::isfinite(v); }))
+    return 4;
+  ++found->second->path_points;
+  found->second->segments.push_back({DrawbotPathSegmentKind::CurveTo, coords});
+  return 0;
+}
+int32_t __cdecl drawbot_path_add_arc(void* path, const float* center,
+                                     float radius, float start_angle,
+                                     float sweep_angle) {
+  const auto found = g_drawbot_objects.find(path);
+  if (found == g_drawbot_objects.end() || found->second->kind != DrawbotObjectKind::Path ||
+      !center || !std::isfinite(center[0]) || !std::isfinite(center[1]) ||
+      !std::isfinite(radius) || radius < 0.0f ||
+      !std::isfinite(start_angle) || !std::isfinite(sweep_angle) ||
+      found->second->path_points >= 4096 || found->second->segments.size() >= 4096) return 4;
+  ++found->second->path_points;
+  found->second->segments.push_back(
+      {DrawbotPathSegmentKind::Arc, {center[0], center[1], radius, start_angle, sweep_angle, 0.0f}});
+  return 0;
+}
+int32_t __cdecl drawbot_path_close(void* path) {
+  const auto found = g_drawbot_objects.find(path);
+  if (found == g_drawbot_objects.end() || found->second->kind != DrawbotObjectKind::Path ||
+      found->second->segments.size() >= 4096) return 4;
+  found->second->segments.push_back({DrawbotPathSegmentKind::Close, {}});
   return 0;
 }
 int32_t __cdecl drawbot_path_point(void* path, float x, float y) {
-  const auto found = g_drawbot_objects.find(path);
-  if (found == g_drawbot_objects.end() || found->second->kind != DrawbotObjectKind::Path ||
-      !std::isfinite(x) || !std::isfinite(y) || found->second->path_points >= 4096) return 4;
-  ++found->second->path_points;
+  return drawbot_path_line_to(path, x, y);
+}
+int32_t __cdecl drawbot_surface_push_state(void* surface) {
+  if (surface != &g_drawbot_surface || g_surface_state_depth >= 64) return 4;
+  ++g_surface_state_depth;
+  return 0;
+}
+int32_t __cdecl drawbot_surface_pop_state(void* surface) {
+  if (surface != &g_drawbot_surface || g_surface_state_depth == 0) return 4;
+  --g_surface_state_depth;
   return 0;
 }
 int32_t __cdecl drawbot_paint_rect(void* surface, const float* color, const float* rect) {
-  if (surface != &g_drawbot_surface || !color || !rect) return 4;
+  if (surface != &g_drawbot_surface || !valid_color4(color) || !rect ||
+      !std::all_of(rect, rect + 4, [](float value) { return std::isfinite(value); }) ||
+      rect[2] < 0 || rect[3] < 0) return 4;
+  DrawbotCommand cmd;
+  cmd.kind = DrawbotCommandKind::PaintRect;
+  cmd.color = clamp_color4(color);
+  cmd.rect = {rect[0], rect[1], rect[2], rect[3]};
+  record_drawbot_command(std::move(cmd));
   ++g_drawbot_paint_rect_calls;
   return 0;
 }
 int32_t __cdecl drawbot_fill_path(void* surface, void* brush, void* path, int32_t fill_type) {
   const auto brush_it = g_drawbot_objects.find(brush), path_it = g_drawbot_objects.find(path);
-  if (surface != &g_drawbot_surface || fill_type != 1 ||
+  if (surface != &g_drawbot_surface || (fill_type != 0 && fill_type != 1) ||
       brush_it == g_drawbot_objects.end() || path_it == g_drawbot_objects.end() ||
       brush_it->second->kind != DrawbotObjectKind::Brush ||
       path_it->second->kind != DrawbotObjectKind::Path) return 4;
   g_drawbot_fill_colors.push_back(brush_it->second->color);
+  DrawbotCommand cmd;
+  cmd.kind = DrawbotCommandKind::FillPath;
+  cmd.color = clamp_color4(brush_it->second->color.data());
+  cmd.fill_type = fill_type;
+  cmd.segments = path_it->second->segments;
+  record_drawbot_command(std::move(cmd));
   ++g_drawbot_fill_path_calls;
   return 0;
 }
@@ -188,8 +298,27 @@ int32_t __cdecl drawbot_stroke_path(void* surface, void* pen, void* path) {
   if (surface != &g_drawbot_surface || pen_it == g_drawbot_objects.end() ||
       path_it == g_drawbot_objects.end() || pen_it->second->kind != DrawbotObjectKind::Pen ||
       path_it->second->kind != DrawbotObjectKind::Path) return 4;
+  DrawbotCommand cmd;
+  cmd.kind = DrawbotCommandKind::StrokePath;
+  cmd.color = clamp_color4(pen_it->second->color.data());
+  cmd.stroke_width = pen_it->second->pen_size;
+  cmd.segments = path_it->second->segments;
+  record_drawbot_command(std::move(cmd));
   ++g_drawbot_stroke_path_calls;
   return 0;
+}
+int32_t __cdecl drawbot_surface_set_aa(void* surface, int32_t policy) {
+  if (surface != &g_drawbot_surface || policy < 0 || policy > 2) return 4;
+  g_surface_aa_policy = policy;
+  return 0;
+}
+int32_t __cdecl drawbot_surface_get_aa(void* surface, int32_t* policy) {
+  if (surface != &g_drawbot_surface || !policy) return 4;
+  *policy = g_surface_aa_policy;
+  return 0;
+}
+int32_t __cdecl drawbot_surface_flush(void* surface) {
+  return surface == &g_drawbot_surface ? 0 : 4;
 }
 int32_t __cdecl get_drawing_reference(void* context, void** drawing) {
   if (context != &g_ui_context_pointer || !drawing) return 4;
@@ -287,6 +416,12 @@ int32_t __cdecl overlay_stroke_path(void* draw, void* path, int32_t) {
   const auto found = g_drawbot_objects.find(path);
   if (draw != &g_drawbot_draw || found == g_drawbot_objects.end() ||
       found->second->kind != DrawbotObjectKind::Path || found->second->path_points == 0) return 4;
+  DrawbotCommand cmd;
+  cmd.kind = DrawbotCommandKind::OverlayStrokePath;
+  cmd.color = {0.9f, 0.9f, 0.9f, 1.0f};
+  cmd.stroke_width = 1.5f;
+  cmd.segments = found->second->segments;
+  record_drawbot_command(std::move(cmd));
   ++g_overlay_stroke_path_calls;
   return 0;
 }
@@ -574,6 +709,13 @@ int32_t __cdecl adv_app_info_text3_plus(const char* line1, const char* line2_jr,
 }
 
 bool drawbot_objects_empty() { return g_drawbot_objects.empty(); }
+
+void clear_recorded_drawbot_commands() {
+  g_drawbot_commands.clear();
+  g_drawbot_commands_truncated = false;
+  g_surface_state_depth = 0;
+  g_surface_aa_policy = 0;
+}
 
 }  // namespace aexcompat::l2_detail
 

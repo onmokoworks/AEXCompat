@@ -34,6 +34,9 @@ bool dispose_arbitrary_defaults(EffectEntry, BufferIn&, BufferOut&);
 bool apply_arbitrary_parameter_animation(EffectEntry, BufferIn&, BufferOut&,
                                          Definitions&, int32_t, uint32_t);
 void observe_arbitrary_defaults(EffectEntry, BufferIn&, BufferOut&);
+bool print_arbitrary_value(EffectEntry, BufferIn&, BufferOut&,
+                           const Definitions&, int32_t slot,
+                           std::string& out_text);
 void probe_arbitrary_scan(EffectEntry, BufferIn&, BufferOut&, Definitions&);
 bool interpolate_arbitrary_values(EffectEntry, BufferIn&, BufferOut&, Definitions&);
 bool roundtrip_arbitrary_values(EffectEntry, BufferIn&, BufferOut&, Definitions&);

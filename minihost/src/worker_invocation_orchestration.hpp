@@ -119,6 +119,12 @@ struct InvocationState {
     bool ui_idle_mode{};
     bool ui_keydown_mode{};
     bool ui_mouse_exited_mode{};
+    bool custom_ui_interact_mode{};
+    bool custom_ui_interact_click{};
+    bool custom_ui_interact_drag{};
+    int32_t custom_ui_target_slot{1};
+    int32_t custom_ui_surface_width{203};
+    int32_t custom_ui_surface_height{203};
     bool ui_event_assignment_mode{};
     bool aegp_update_menu_mode{};
     bool aegp_idle_mode{};

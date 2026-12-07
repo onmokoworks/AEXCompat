@@ -41,17 +41,19 @@ pub(crate) use diagnostics::{MAX_STDERR_TAIL_BYTES, propagate_bee_facade};
 #[cfg(windows)]
 pub use independent_cases::IndependentCaseBatch;
 pub use inspection_and_probes::{
-    dispatch_experimental_aegp_active_idle_roundtrip, dispatch_experimental_aegp_command_roundtrip,
-    dispatch_experimental_aegp_comp_idle_roundtrip, dispatch_experimental_aegp_idle,
-    dispatch_experimental_aegp_keyframe_roundtrip, dispatch_experimental_aegp_seek_roundtrip,
-    dispatch_experimental_aegp_switch_roundtrip, dispatch_experimental_aegp_trim_roundtrip,
-    dispatch_experimental_aegp_update_menu, encode_default_interactive_payload,
-    encode_interactive_payload, normalize_default_interactive_parameters,
-    probe_experimental_custom_ui_click, probe_experimental_custom_ui_cursor,
-    probe_experimental_custom_ui_drag, probe_experimental_custom_ui_draw,
-    probe_experimental_custom_ui_idle, probe_experimental_custom_ui_keydown,
-    probe_experimental_custom_ui_lifecycle, probe_experimental_custom_ui_mouse_exited,
-    trigger_experimental_button, update_experimental_params_ui,
+    CustomUiDrawResult, DrawbotCommand, DrawbotPathSegment, dispatch_custom_ui_click,
+    dispatch_custom_ui_drag, dispatch_experimental_aegp_active_idle_roundtrip,
+    dispatch_experimental_aegp_command_roundtrip, dispatch_experimental_aegp_comp_idle_roundtrip,
+    dispatch_experimental_aegp_idle, dispatch_experimental_aegp_keyframe_roundtrip,
+    dispatch_experimental_aegp_seek_roundtrip, dispatch_experimental_aegp_switch_roundtrip,
+    dispatch_experimental_aegp_trim_roundtrip, dispatch_experimental_aegp_update_menu,
+    encode_default_interactive_payload, encode_interactive_payload,
+    normalize_default_interactive_parameters, probe_experimental_custom_ui_click,
+    probe_experimental_custom_ui_cursor, probe_experimental_custom_ui_drag,
+    probe_experimental_custom_ui_draw, probe_experimental_custom_ui_idle,
+    probe_experimental_custom_ui_keydown, probe_experimental_custom_ui_lifecycle,
+    probe_experimental_custom_ui_mouse_exited, render_custom_ui_draw, trigger_experimental_button,
+    update_experimental_params_ui,
 };
 #[cfg(windows)]
 pub use inspection_and_probes::{

@@ -49,20 +49,26 @@ impl HarnessApp {
     }
 
     pub(super) fn dispatch_pending_parameter_change(&mut self, ctx: &egui::Context) {
-        let Some(due) = self.live_render_due else {
-            return;
-        };
-        if self.busy || Instant::now() < due {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
-            return;
+        if let Some(due) = self.live_render_due {
+            if self.busy || Instant::now() < due {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                return;
+            }
+            self.live_render_due = None;
+            if let Some(slot) = self.pending_parameter_slot.take() {
+                self.render_after_parameter_change = self.live_render && self.input_image.is_some();
+                self.trigger_button(slot);
+                return;
+            } else if self.pending_live_render && self.live_render && self.input_image.is_some() {
+                self.pending_live_render = false;
+                self.quick_render();
+                return;
+            }
         }
-        self.live_render_due = None;
-        if let Some(slot) = self.pending_parameter_slot.take() {
-            self.render_after_parameter_change = self.live_render && self.input_image.is_some();
-            self.trigger_button(slot);
-        } else if self.pending_live_render && self.live_render && self.input_image.is_some() {
-            self.pending_live_render = false;
-            self.quick_render();
+        if !self.busy
+            && let Some((slot, size)) = self.pending_custom_ui_draw.take()
+        {
+            self.dispatch_custom_ui_draw(slot, size);
         }
     }
 
@@ -275,6 +281,23 @@ impl HarnessApp {
                         initial_update_params_ui_error,
                     )) => {
                         self.parameters = normalize_inspected_ui_parameters(&parameters);
+                        self.custom_ui_surfaces.clear();
+                        self.pending_custom_ui_draw = self
+                            .parameters
+                            .iter()
+                            .find(|parameter| {
+                                parameter.kind == "arbitrary_data"
+                                    && (parameter.custom_ui_events & 4) != 0
+                            })
+                            .map(|parameter| {
+                                let [w, h] = parameter.control_size;
+                                let size = if w >= 16 && h >= 16 {
+                                    [w.min(2048), h.min(2048)]
+                                } else {
+                                    [203, 120]
+                                };
+                                (parameter.slot, size)
+                            });
                         self.collapsed_groups = collapsed_groups;
                         let initial_update_status = initial_update_params_ui
                             .as_ref()
@@ -313,6 +336,8 @@ impl HarnessApp {
                         self.parameters.clear();
                         self.parameter_defaults.clear();
                         self.collapsed_groups.clear();
+                        self.custom_ui_surfaces.clear();
+                        self.pending_custom_ui_draw = None;
                         self.parameter_inspection_state = ParameterInspectionState::Failed;
                         self.audio_effect_only = false;
                         self.status = "Effect Controls capability inspection failed safely; rendering is blocked.".into();
@@ -323,6 +348,8 @@ impl HarnessApp {
                 self.parameters.clear();
                 self.parameter_defaults.clear();
                 self.collapsed_groups.clear();
+                self.custom_ui_surfaces.clear();
+                self.pending_custom_ui_draw = None;
                 self.parameter_inspection_state = ParameterInspectionState::Failed;
                 self.audio_effect_only = false;
             }
@@ -346,6 +373,53 @@ impl HarnessApp {
             self.preview = None;
             self.pixel_comparison = None;
             self.viewer_mode = 1;
+        }
+        if let TaskKind::CustomUiInteract(slot) = task_kind {
+            if result.success {
+                match serde_json::from_str::<aexcompat_broker::image_render::CustomUiDrawResult>(
+                    &result.body,
+                ) {
+                    Ok(draw_result) => {
+                        let target_slot = draw_result.slot;
+                        self.custom_ui_surfaces.insert(
+                            target_slot,
+                            crate::shared_ui::CustomUiSurfaceState {
+                                surface_size: draw_result.surface_size,
+                                commands: draw_result.commands,
+                                loading: false,
+                                error: None,
+                            },
+                        );
+                        if let Some(updated_summary) = draw_result.updated_arbitrary_summary
+                            && let Some(parameter) = self
+                                .parameters
+                                .iter_mut()
+                                .find(|value| value.slot == target_slot)
+                        {
+                            parameter.debug_summary = Some(updated_summary);
+                        }
+                        if draw_result.changed_value {
+                            self.clear_render_output();
+                            if self.live_render && self.input_image.is_some() {
+                                self.pending_live_render = true;
+                                self.live_render_due = Some(Instant::now() + LIVE_RENDER_DEBOUNCE);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let entry = self.custom_ui_surfaces.entry(slot).or_default();
+                        entry.loading = false;
+                        entry.error = Some(format!("Invalid Custom UI payload: {error}"));
+                    }
+                }
+            } else {
+                let entry = self.custom_ui_surfaces.entry(slot).or_default();
+                entry.loading = false;
+                entry.error = Some(
+                    super::super::render_contract::visible_report_summary(&result.body)
+                        .unwrap_or_else(|| "Custom UI draw failed".into()),
+                );
+            }
         }
         if result.success
             && let Ok(report) = serde_json::from_str::<serde_json::Value>(&result.body)

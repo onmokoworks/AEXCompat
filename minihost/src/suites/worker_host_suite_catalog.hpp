@@ -29,8 +29,17 @@ struct AssemblyHooks {
   void* drawbot_paint_rect{};
   void* drawbot_fill_path{};
   void* drawbot_stroke_path{};
-  void* drawbot_path_point{};
+  void* drawbot_surface_push_state{};
+  void* drawbot_surface_pop_state{};
+  void* drawbot_surface_set_aa{};
+  void* drawbot_surface_get_aa{};
+  void* drawbot_surface_flush{};
+  void* drawbot_path_move_to{};
+  void* drawbot_path_line_to{};
+  void* drawbot_path_add_curve_to{};
   void* drawbot_add_rect{};
+  void* drawbot_path_add_arc{};
+  void* drawbot_path_close{};
   void* drawing_reference{};
   void* context_async_manager{};
   void* overlay_foreground{};

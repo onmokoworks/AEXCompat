@@ -103,8 +103,30 @@ const void* provide_ae_timecode_helper1(void*) { auto& c=state(); fill_unsupport
 const void* provide_adv_app2(void*) { auto& c=state(); fill_unsupported<UnsupportedSuiteId::pf_ae_adv_app_2>(c.adv_app2); c.adv_app2[6]=c.assembly.adv_info; c.adv_app2[8]=c.assembly.adv_info3; c.adv_app2[9]=c.assembly.adv_info3_plus; return c.adv_app2.data(); }
 const void* provide_drawbot_draw1(void*) { auto& c=state(); c.drawbot_draw=c.assembly.drawbot_draw; return c.drawbot_draw.data(); }
 const void* provide_drawbot_supplier1(void*) { auto& c=state(); fill_unsupported<UnsupportedSuiteId::drawbot_supplier_1>(c.drawbot_supplier); c.drawbot_supplier[0]=c.assembly.drawbot_new_pen; c.drawbot_supplier[1]=c.assembly.drawbot_new_brush; c.drawbot_supplier[6]=c.assembly.drawbot_new_path; c.drawbot_supplier[12]=c.assembly.drawbot_release; return c.drawbot_supplier.data(); }
-const void* provide_drawbot_surface2(void*) { auto& c=state(); fill_unsupported<UnsupportedSuiteId::drawbot_surface_2>(c.drawbot_surface); c.drawbot_surface[2]=c.assembly.drawbot_paint_rect; c.drawbot_surface[3]=c.assembly.drawbot_fill_path; c.drawbot_surface[4]=c.assembly.drawbot_stroke_path; return c.drawbot_surface.data(); }
-const void* provide_drawbot_path1(void*) { auto& c=state(); fill_unsupported<UnsupportedSuiteId::drawbot_path_1>(c.drawbot_path); c.drawbot_path[0]=c.assembly.drawbot_path_point; c.drawbot_path[1]=c.assembly.drawbot_path_point; c.drawbot_path[3]=c.assembly.drawbot_add_rect; return c.drawbot_path.data(); }
+const void* provide_drawbot_surface2(void*) {
+  auto& c=state();
+  fill_unsupported<UnsupportedSuiteId::drawbot_surface_2>(c.drawbot_surface);
+  c.drawbot_surface[0]=c.assembly.drawbot_surface_push_state;
+  c.drawbot_surface[1]=c.assembly.drawbot_surface_pop_state;
+  c.drawbot_surface[2]=c.assembly.drawbot_paint_rect;
+  c.drawbot_surface[3]=c.assembly.drawbot_fill_path;
+  c.drawbot_surface[4]=c.assembly.drawbot_stroke_path;
+  c.drawbot_surface[13]=c.assembly.drawbot_surface_set_aa;
+  c.drawbot_surface[14]=c.assembly.drawbot_surface_get_aa;
+  c.drawbot_surface[15]=c.assembly.drawbot_surface_flush;
+  return c.drawbot_surface.data();
+}
+const void* provide_drawbot_path1(void*) {
+  auto& c=state();
+  fill_unsupported<UnsupportedSuiteId::drawbot_path_1>(c.drawbot_path);
+  c.drawbot_path[0]=c.assembly.drawbot_path_move_to;
+  c.drawbot_path[1]=c.assembly.drawbot_path_line_to;
+  c.drawbot_path[2]=c.assembly.drawbot_path_add_curve_to;
+  c.drawbot_path[3]=c.assembly.drawbot_add_rect;
+  c.drawbot_path[4]=c.assembly.drawbot_path_add_arc;
+  c.drawbot_path[5]=c.assembly.drawbot_path_close;
+  return c.drawbot_path.data();
+}
 const void* provide_custom_ui1(void*) { auto& c=state(); c.custom_ui1[0]=c.assembly.drawing_reference; return c.custom_ui1.data(); }
 const void* provide_custom_ui2(void*) { auto& c=state(); c.custom_ui2={c.assembly.drawing_reference,c.assembly.context_async_manager}; return c.custom_ui2.data(); }
 const void* provide_overlay_theme1(void*) { auto& c=state(); fill_unsupported<UnsupportedSuiteId::pf_effect_custom_ui_overlay_theme_1>(c.overlay); c.overlay[0]=c.assembly.overlay_foreground; c.overlay[5]=c.assembly.overlay_stroke_path; return c.overlay.data(); }
