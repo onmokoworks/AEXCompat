@@ -5,6 +5,9 @@ use egui_shadcn::{
     ControlVariant, ShadcnBaseColor, Theme, checkbox,
 };
 
+const GEN_INTERFACE_JP_REGULAR: &[u8] =
+    include_bytes!("../../assets/fonts/GenInterfaceJP-Regular.ttf");
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum UiLanguage {
     #[default]
@@ -157,39 +160,23 @@ impl AexUiKit {
     }
 
     fn install_fonts(&self, ctx: &egui::Context) {
-        // Use a single CJK-capable sans-serif face for Proportional so Latin
-        // and Japanese glyphs share one baseline and x-height on mixed lines.
-        // Yu Gothic on Windows has extra top internal leading (~6% of em), so
-        // apply a small upward y_offset_factor to optically center text inside
-        // buttons, pills, and segmented controls.
-        let ui_font_candidates: [(&str, f32); 5] = [
-            (r"C:\Windows\Fonts\YuGothM.ttc", -0.06),
-            (r"C:\Windows\Fonts\meiryo.ttc", -0.02),
-            (r"C:\Windows\Fonts\msgothic.ttc", 0.0),
-            ("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", 0.0),
-            ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0.0),
-        ];
-        if let Some((font_bytes, y_offset_factor)) = ui_font_candidates
-            .iter()
-            .find_map(|(path, offset)| std::fs::read(path).ok().map(|bytes| (bytes, *offset)))
-        {
-            let mut font_data = egui::FontData::from_owned(font_bytes);
-            font_data.tweak.y_offset_factor = y_offset_factor;
-            ctx.add_font(egui::epaint::text::FontInsert::new(
-                "aexcompat-ui-sans",
-                font_data,
-                vec![
-                    egui::epaint::text::InsertFontFamily {
-                        family: egui::FontFamily::Proportional,
-                        priority: egui::epaint::text::FontPriority::Highest,
-                    },
-                    egui::epaint::text::InsertFontFamily {
-                        family: egui::FontFamily::Monospace,
-                        priority: egui::epaint::text::FontPriority::Lowest,
-                    },
-                ],
-            ));
-        }
+        // Bundle Gen Interface JP (Inter + Noto Sans JP, SIL OFL 1.1) as the
+        // primary unified UI typeface so Latin and Japanese glyphs share one
+        // baseline, x-height, and optical centering across Windows and macOS.
+        ctx.add_font(egui::epaint::text::FontInsert::new(
+            "gen-interface-jp-regular",
+            egui::FontData::from_static(GEN_INTERFACE_JP_REGULAR),
+            vec![
+                egui::epaint::text::InsertFontFamily {
+                    family: egui::FontFamily::Proportional,
+                    priority: egui::epaint::text::FontPriority::Highest,
+                },
+                egui::epaint::text::InsertFontFamily {
+                    family: egui::FontFamily::Monospace,
+                    priority: egui::epaint::text::FontPriority::Lowest,
+                },
+            ],
+        ));
 
         let mono_candidates = [
             r"C:\Windows\Fonts\CascadiaMono.ttf",
@@ -1158,5 +1145,50 @@ mod ui_kit_tests {
         });
         assert_eq!(inverted_val, 5.0);
         assert_eq!(nan_val, 1.0);
+    }
+
+    #[test]
+    fn install_registers_bundled_gen_interface_jp_font() {
+        // Confirm default egui fonts lack CJK glyphs before installation.
+        let default_ctx = egui::Context::default();
+        let _ = default_ctx.run(Default::default(), |_| {});
+        assert!(!default_ctx.fonts_mut(|fonts| {
+            fonts.has_glyphs(&egui::FontId::proportional(13.0), "適用後")
+        }));
+
+        let ctx = egui::Context::default();
+        let mut kit = AexUiKit::default();
+        kit.install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+
+        ctx.fonts(|fonts| {
+            let defs = fonts.definitions();
+            assert!(defs.font_data.contains_key("gen-interface-jp-regular"));
+            let proportional = defs
+                .families
+                .get(&egui::FontFamily::Proportional)
+                .expect("Proportional family");
+            assert_eq!(
+                proportional.first().map(String::as_str),
+                Some("gen-interface-jp-regular"),
+            );
+            let monospace = defs
+                .families
+                .get(&egui::FontFamily::Monospace)
+                .expect("Monospace family");
+            assert_eq!(
+                monospace.last().map(String::as_str),
+                Some("gen-interface-jp-regular"),
+            );
+            assert_ne!(
+                monospace.first().map(String::as_str),
+                Some("gen-interface-jp-regular"),
+            );
+        });
+
+        ctx.fonts_mut(|fonts| {
+            assert!(fonts.has_glyphs(&egui::FontId::proportional(13.0), "AEXCompat 適用後 100%",));
+            assert!(fonts.has_glyphs(&egui::FontId::monospace(12.0), "適用後"));
+        });
     }
 }

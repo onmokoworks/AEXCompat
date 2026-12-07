@@ -2,12 +2,14 @@ use eframe::egui;
 
 pub(crate) const AEXCOMPAT_LICENSE: &str = include_str!("../../../../LICENSE");
 pub(crate) const THIRD_PARTY_LICENSES: &str = include_str!("../../../../THIRD_PARTY_LICENSES.txt");
+pub(crate) const FONT_LICENSES: &str = include_str!("../assets/fonts/GenInterfaceJP-OFL.txt");
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum LicensePage {
     #[default]
     AexCompat,
     ThirdParty,
+    Fonts,
 }
 
 #[derive(Debug, Default)]
@@ -29,6 +31,7 @@ impl LicenseWindow {
         match self.page {
             LicensePage::AexCompat => AEXCOMPAT_LICENSE,
             LicensePage::ThirdParty => THIRD_PARTY_LICENSES,
+            LicensePage::Fonts => FONT_LICENSES,
         }
     }
 
@@ -56,6 +59,7 @@ impl LicenseWindow {
                         LicensePage::ThirdParty,
                         "Third-party licenses",
                     );
+                    ui.selectable_value(&mut self.page, LicensePage::Fonts, "Fonts (OFL-1.1)");
                 });
                 ui.separator();
                 egui::ScrollArea::vertical()
@@ -115,5 +119,7 @@ mod tests {
         assert_eq!(window.show(&ctx), Some(AEXCOMPAT_LICENSE));
         window.page = LicensePage::ThirdParty;
         assert_eq!(window.show(&ctx), Some(THIRD_PARTY_LICENSES));
+        window.page = LicensePage::Fonts;
+        assert_eq!(window.show(&ctx), Some(FONT_LICENSES));
     }
 }
