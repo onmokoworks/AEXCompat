@@ -14,6 +14,7 @@ use crate::parameter_limits::MAX_PARAMETERS;
 use crate::runtime_module_authorization::prepare_runtime_authorization_transport;
 use crate::runtime_module_policy::{RuntimeBackend, RuntimeModulePolicy};
 use crate::secure_image_dispatch::{ApprovedImageArtifact, SecureImageDispatch, WorkerKind};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
@@ -780,6 +781,292 @@ pub fn probe_experimental_custom_ui_drag(
         return Err(invalid("custom UI drag contract failed"));
     }
     Ok(report)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum DrawbotPathSegment {
+    MoveTo { p: [f32; 2] },
+    LineTo { p: [f32; 2] },
+    CurveTo { p: [f32; 6] },
+    Rect { p: [f32; 4] },
+    Arc { p: [f32; 5] },
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DrawbotCommand {
+    PaintRect {
+        color: [f32; 4],
+        rect: [f32; 4],
+    },
+    FillPath {
+        color: [f32; 4],
+        #[serde(default)]
+        fill_type: i32,
+        #[serde(default)]
+        segments: Vec<DrawbotPathSegment>,
+    },
+    StrokePath {
+        color: [f32; 4],
+        stroke_width: f32,
+        #[serde(default)]
+        segments: Vec<DrawbotPathSegment>,
+    },
+    OverlayStrokePath {
+        color: [f32; 4],
+        stroke_width: f32,
+        #[serde(default)]
+        segments: Vec<DrawbotPathSegment>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomUiDrawResult {
+    pub slot: u32,
+    pub surface_size: [u16; 2],
+    pub commands: Vec<DrawbotCommand>,
+    pub commands_truncated: bool,
+    pub changed_value: bool,
+    pub invalidated: bool,
+    pub updated_arbitrary_summary: Option<String>,
+    pub raw_report: Value,
+}
+
+fn validate_custom_ui_surface(slot: u32, surface_size: [u16; 2]) -> io::Result<()> {
+    if slot == 0 || slot > MAX_PARAMETERS {
+        return Err(invalid("custom UI parameter slot is invalid"));
+    }
+    if !(16..=2048).contains(&surface_size[0]) || !(16..=2048).contains(&surface_size[1]) {
+        return Err(invalid("custom UI surface size must be within 16..=2048"));
+    }
+    Ok(())
+}
+
+fn drawbot_command_finite(command: &DrawbotCommand) -> bool {
+    let finite_slice = |values: &[f32]| values.iter().all(|v| v.is_finite());
+    let finite_segments = |segments: &[DrawbotPathSegment]| {
+        segments.iter().all(|segment| match segment {
+            DrawbotPathSegment::MoveTo { p } | DrawbotPathSegment::LineTo { p } => finite_slice(p),
+            DrawbotPathSegment::CurveTo { p } => finite_slice(p),
+            DrawbotPathSegment::Rect { p } => finite_slice(p) && p[2] >= 0.0 && p[3] >= 0.0,
+            DrawbotPathSegment::Arc { p } => finite_slice(p) && p[2] >= 0.0,
+            DrawbotPathSegment::Close => true,
+        })
+    };
+    match command {
+        DrawbotCommand::PaintRect { color, rect } => {
+            finite_slice(color) && finite_slice(rect) && rect[2] >= 0.0 && rect[3] >= 0.0
+        }
+        DrawbotCommand::FillPath {
+            color, segments, ..
+        } => finite_slice(color) && finite_segments(segments),
+        DrawbotCommand::StrokePath {
+            color,
+            stroke_width,
+            segments,
+        }
+        | DrawbotCommand::OverlayStrokePath {
+            color,
+            stroke_width,
+            segments,
+        } => {
+            finite_slice(color)
+                && stroke_width.is_finite()
+                && *stroke_width > 0.0
+                && finite_segments(segments)
+        }
+    }
+}
+
+pub(crate) fn parse_custom_ui_draw_result(
+    report: Value,
+    expected_slot: u32,
+    fallback_size: [u16; 2],
+) -> io::Result<CustomUiDrawResult> {
+    if report.get("status") != Some(&json!("event_completed"))
+        || report.get("event_assignments_applied") != Some(&json!(true))
+        || report.get("handle_lifetimes_balanced") != Some(&json!(true))
+        || report.get("suite_leases_balanced") != Some(&json!(true))
+    {
+        return Err(invalid("custom UI interactive event contract failed"));
+    }
+    let commands: Vec<DrawbotCommand> = report
+        .get("drawbot_commands")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| invalid(format!("custom UI drawbot_commands are invalid: {error}")))?
+        .unwrap_or_default();
+    if !commands.iter().all(drawbot_command_finite) {
+        return Err(invalid(
+            "custom UI drawbot_commands contain non-finite geometry",
+        ));
+    }
+    let surface_size = report
+        .get("surface_size")
+        .and_then(Value::as_array)
+        .and_then(|values| {
+            if values.len() == 2 {
+                let w = u16::try_from(values[0].as_u64()?).ok()?;
+                let h = u16::try_from(values[1].as_u64()?).ok()?;
+                Some([w, h])
+            } else {
+                None
+            }
+        })
+        .unwrap_or(fallback_size);
+    let slot = report
+        .get("target_slot")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(expected_slot);
+    let commands_truncated = report
+        .get("drawbot_commands_truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let changed_value = report
+        .get("changed_value")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let invalidated = report
+        .get("invalidated")
+        .and_then(Value::as_bool)
+        .unwrap_or(changed_value);
+    let updated_arbitrary_summary = report
+        .get("updated_arbitrary_summary")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(CustomUiDrawResult {
+        slot,
+        surface_size,
+        commands,
+        commands_truncated,
+        changed_value,
+        invalidated,
+        updated_arbitrary_summary,
+        raw_report: report,
+    })
+}
+
+fn dispatch_custom_ui_interact(
+    repository: &Path,
+    plugin_path: &Path,
+    approved_sha256: &str,
+    slot: u32,
+    surface_size: [u16; 2],
+    spec: String,
+    parameters: &[InteractiveParameter],
+    timeout_ms: u64,
+) -> io::Result<CustomUiDrawResult> {
+    validate_custom_ui_surface(slot, surface_size)?;
+    let actual = observe_selected_plugin(plugin_path, approved_sha256)?;
+    let args_before_plugin = vec!["--l2-custom-ui-interact".into()];
+    let mut args_after_plugin = vec![actual.to_ascii_lowercase(), spec];
+    if !parameters.is_empty() {
+        args_after_plugin.push(encode_interactive_payload(parameters)?);
+    }
+    let isolated = dispatch_approved_image(
+        repository,
+        WorkerKind::Discovery,
+        plugin_path,
+        approved_sha256,
+        &args_before_plugin,
+        &args_after_plugin,
+        Some(Duration::from_millis(timeout_ms)),
+    )?;
+    if isolated.classification.as_str() != "ok" {
+        return Err(invalid(format!(
+            "custom UI interactive worker failed safely: {}",
+            isolated.stderr.trim()
+        )));
+    }
+    let report: Value = serde_json::from_str(isolated.stdout.trim())
+        .map_err(|_| invalid("custom UI interactive report is invalid"))?;
+    parse_custom_ui_draw_result(report, slot, surface_size)
+}
+
+pub fn render_custom_ui_draw(
+    repository: &Path,
+    plugin_path: &Path,
+    approved_sha256: &str,
+    slot: u32,
+    surface_size: [u16; 2],
+    parameters: &[InteractiveParameter],
+) -> io::Result<CustomUiDrawResult> {
+    let spec = format!("draw,{},{},{}", slot, surface_size[0], surface_size[1]);
+    dispatch_custom_ui_interact(
+        repository,
+        plugin_path,
+        approved_sha256,
+        slot,
+        surface_size,
+        spec,
+        parameters,
+        5_000,
+    )
+}
+
+pub fn dispatch_custom_ui_click(
+    repository: &Path,
+    plugin_path: &Path,
+    approved_sha256: &str,
+    slot: u32,
+    surface_size: [u16; 2],
+    point: [u16; 2],
+    parameters: &[InteractiveParameter],
+) -> io::Result<CustomUiDrawResult> {
+    if point[0] > 8192 || point[1] > 8192 {
+        return Err(invalid("custom UI click point is out of bounds"));
+    }
+    let spec = format!(
+        "click,{},{},{},{},{}",
+        slot, surface_size[0], surface_size[1], point[0], point[1]
+    );
+    dispatch_custom_ui_interact(
+        repository,
+        plugin_path,
+        approved_sha256,
+        slot,
+        surface_size,
+        spec,
+        parameters,
+        5_000,
+    )
+}
+
+pub fn dispatch_custom_ui_drag(
+    repository: &Path,
+    plugin_path: &Path,
+    approved_sha256: &str,
+    slot: u32,
+    surface_size: [u16; 2],
+    start: [u16; 2],
+    end: [u16; 2],
+    steps: u8,
+    parameters: &[InteractiveParameter],
+) -> io::Result<CustomUiDrawResult> {
+    if steps == 0 || steps > 32 {
+        return Err(invalid("custom UI drag step count is invalid"));
+    }
+    if start[0] > 8192 || start[1] > 8192 || end[0] > 8192 || end[1] > 8192 {
+        return Err(invalid("custom UI drag points are out of bounds"));
+    }
+    let spec = format!(
+        "drag,{},{},{},{},{},{},{},{}",
+        slot, surface_size[0], surface_size[1], start[0], start[1], end[0], end[1], steps
+    );
+    dispatch_custom_ui_interact(
+        repository,
+        plugin_path,
+        approved_sha256,
+        slot,
+        surface_size,
+        spec,
+        parameters,
+        8_000,
+    )
 }
 
 pub fn trigger_experimental_button(

@@ -383,6 +383,67 @@ void observe_arbitrary_defaults(EffectEntry entry,
   }
 }
 
+bool print_arbitrary_value(EffectEntry entry,
+    std::array<std::byte, kInputSize>& input,
+    std::array<std::byte, kOutputSize>& output,
+    const std::vector<std::array<std::byte, parameters::kDefinitionSize>>& definitions,
+    int32_t slot,
+    std::string& out_text) {
+  constexpr uint32_t kMaxArbitraryPrintBytes = 64 * 1024;
+  constexpr std::size_t kMaxSummaryBytes = 4096;
+  out_text.clear();
+  if (slot <= 0 || static_cast<std::size_t>(slot) >= definitions.size() ||
+      static_cast<std::size_t>(slot - 1) >= runtime().records.size() ||
+      runtime().records[static_cast<std::size_t>(slot - 1)].type != 11) {
+    return false;
+  }
+  const auto& definition = definitions[static_cast<std::size_t>(slot)];
+  const std::size_t u = abi_contract::PARAM_U_OFFSET;
+  const int16_t id = read<int16_t>(definition, u);
+  void* value = read<void*>(definition, u + abi_contract::ARBITRARY_VALUE_OFFSET);
+  void* refcon = read<void*>(definition, u + abi_contract::ARBITRARY_REFCON_OFFSET);
+  if (!value) return false;
+  uint32_t print_size = 0;
+  std::array<std::byte, 48> size_extra{};
+  write<int32_t>(size_extra, abi_contract::ARB_EXTRA_WHICH_FUNCTION_OFFSET, 8);
+  write<int16_t>(size_extra, abi_contract::ARB_EXTRA_ID_OFFSET, id);
+  write<void*>(size_extra, abi_contract::ARB_PRINT_SIZE_REFCON_OFFSET, refcon);
+  write<void*>(size_extra, abi_contract::ARB_PRINT_SIZE_VALUE_OFFSET, value);
+  write<void*>(size_extra, abi_contract::ARB_PRINT_SIZE_OUTPUT_OFFSET, &print_size);
+  uint32_t exception_code = 0;
+  if (hooks().invoke_entry(entry, kArbitraryCallback, input.data(), output.data(),
+                           nullptr, nullptr, size_extra.data(), &exception_code) != 0 ||
+      exception_code != 0 || print_size == 0 || print_size > kMaxArbitraryPrintBytes) {
+    ++runtime().arbitrary.print_failures;
+    return false;
+  }
+  std::vector<char> buffer(static_cast<std::size_t>(print_size) + 1, '\0');
+  std::array<std::byte, 48> print_extra{};
+  write<int32_t>(print_extra, abi_contract::ARB_EXTRA_WHICH_FUNCTION_OFFSET, 9);
+  write<int16_t>(print_extra, abi_contract::ARB_EXTRA_ID_OFFSET, id);
+  write<void*>(print_extra, abi_contract::ARB_PRINT_REFCON_OFFSET, refcon);
+  write<int32_t>(print_extra, abi_contract::ARB_PRINT_FLAGS_OFFSET, 0);
+  write<void*>(print_extra, abi_contract::ARB_PRINT_VALUE_OFFSET, value);
+  write<uint32_t>(print_extra, abi_contract::ARB_PRINT_SIZE_OFFSET, print_size);
+  write<void*>(print_extra, abi_contract::ARB_PRINT_BUFFER_OFFSET, buffer.data());
+  if (hooks().invoke_entry(entry, kArbitraryCallback, input.data(), output.data(),
+                           nullptr, nullptr, print_extra.data(), &exception_code) != 0 ||
+      exception_code != 0) {
+    ++runtime().arbitrary.print_failures;
+    return false;
+  }
+  const auto terminator = std::find(buffer.begin(), buffer.begin() + print_size, '\0');
+  if (terminator == buffer.begin() + print_size) {
+    ++runtime().arbitrary.print_failures;
+    return false;
+  }
+  const auto length = std::min<std::size_t>(
+      static_cast<std::size_t>(terminator - buffer.begin()), kMaxSummaryBytes);
+  out_text.assign(buffer.data(), length);
+  ++runtime().arbitrary.print_calls;
+  return true;
+}
+
 ArbitraryValuesScope::~ArbitraryValuesScope() {
   if (entry && input && output && definitions)
     dispose_arbitrary_values(entry, *input, *output, *definitions);

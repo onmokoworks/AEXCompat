@@ -7,7 +7,6 @@ use super::super::live_session::{
 };
 #[cfg(windows)]
 use super::super::preflight::DispatchIdentity;
-#[cfg(windows)]
 use super::super::render_contract::TaskKind;
 use super::super::render_contract::{render_timing, run_effect_matrix};
 use super::super::ui::{AexUiKit, UiLanguage};
@@ -816,6 +815,119 @@ impl HarnessApp {
                 None,
             ))
         });
+    }
+
+    pub(super) fn dispatch_custom_ui_draw(&mut self, slot: u32, size: [u16; 2]) {
+        if self.busy {
+            return;
+        }
+        let Some(selection) = &self.selection else {
+            return;
+        };
+        let repository = self.repository.clone();
+        let plugin_path = selection.path.clone();
+        let hash = selection.sha256.clone();
+        let parameters = parameters_for_native_action(&self.parameters, &self.parameter_defaults);
+        let entry = self.custom_ui_surfaces.entry(slot).or_default();
+        entry.surface_size = size;
+        entry.loading = true;
+        entry.error = None;
+        self.status = "Drawing Custom UI...".into();
+        self.spawn_native("custom_ui_interact", move || {
+            let result = aexcompat_broker::image_render::render_custom_ui_draw(
+                &repository,
+                &plugin_path,
+                &hash,
+                slot,
+                size,
+                &parameters,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok((
+                serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?,
+                None,
+            ))
+        });
+        self.task_kind = TaskKind::CustomUiInteract(slot);
+    }
+
+    pub(super) fn dispatch_custom_ui_click(&mut self, slot: u32, size: [u16; 2], point: [u16; 2]) {
+        if self.busy {
+            return;
+        }
+        let Some(selection) = &self.selection else {
+            return;
+        };
+        let repository = self.repository.clone();
+        let plugin_path = selection.path.clone();
+        let hash = selection.sha256.clone();
+        let parameters = parameters_for_native_action(&self.parameters, &self.parameter_defaults);
+        let entry = self.custom_ui_surfaces.entry(slot).or_default();
+        entry.surface_size = size;
+        entry.loading = true;
+        entry.error = None;
+        self.status = "Dispatching Custom UI click...".into();
+        self.spawn_native("custom_ui_interact", move || {
+            let result = aexcompat_broker::image_render::dispatch_custom_ui_click(
+                &repository,
+                &plugin_path,
+                &hash,
+                slot,
+                size,
+                point,
+                &parameters,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok((
+                serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?,
+                None,
+            ))
+        });
+        self.task_kind = TaskKind::CustomUiInteract(slot);
+    }
+
+    pub(super) fn dispatch_custom_ui_drag(
+        &mut self,
+        slot: u32,
+        size: [u16; 2],
+        start: [u16; 2],
+        end: [u16; 2],
+        steps: u8,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(selection) = &self.selection else {
+            return;
+        };
+        let repository = self.repository.clone();
+        let plugin_path = selection.path.clone();
+        let hash = selection.sha256.clone();
+        let parameters = parameters_for_native_action(&self.parameters, &self.parameter_defaults);
+        let entry = self.custom_ui_surfaces.entry(slot).or_default();
+        entry.surface_size = size;
+        entry.loading = true;
+        entry.error = None;
+        self.status = "Dispatching Custom UI drag...".into();
+        self.spawn_native("custom_ui_interact", move || {
+            let result = aexcompat_broker::image_render::dispatch_custom_ui_drag(
+                &repository,
+                &plugin_path,
+                &hash,
+                slot,
+                size,
+                start,
+                end,
+                steps,
+                &parameters,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok((
+                serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?,
+                None,
+            ))
+        });
+        self.task_kind = TaskKind::CustomUiInteract(slot);
     }
 }
 

@@ -18,6 +18,16 @@ struct UiEventCompletionInputs {
   bool draw_event_mode{};
   bool drag_event_mode{};
   bool click_event_mode{};
+  bool custom_ui_interact_mode{};
+  bool custom_ui_interact_click{};
+  bool custom_ui_interact_drag{};
+  int32_t target_slot{1};
+  int32_t surface_width{203};
+  int32_t surface_height{203};
+  bool follow_up_draw_dispatched{};
+  int32_t follow_up_draw_error{};
+  bool has_updated_arbitrary_summary{};
+  std::string updated_arbitrary_summary;
   int32_t drag_steps{};
   uint32_t keydown_code{};
   uint32_t keydown_modifiers{};

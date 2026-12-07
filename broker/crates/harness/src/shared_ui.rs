@@ -1,6 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use aexcompat_broker::image_render::{DrawbotCommand, DrawbotPathSegment};
 use aexcompat_broker::render_fixture::InteractiveParameter;
 use eframe::egui::{self, Color32, RichText};
 
@@ -69,12 +70,46 @@ pub(crate) fn analysis_section_heading(ui: &mut egui::Ui, title: &str, color: Co
     ui.separator();
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CustomUiSurfaceState {
+    pub(crate) surface_size: [u16; 2],
+    pub(crate) commands: Vec<DrawbotCommand>,
+    pub(crate) loading: bool,
+    pub(crate) error: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum EffectControlIntent {
-    Changed { slot: u32, supervised: bool },
-    Reset { slot: u32, supervised: bool },
-    TriggerButton { slot: u32 },
-    ChooseLayer { slot: u32 },
+    Changed {
+        slot: u32,
+        supervised: bool,
+    },
+    Reset {
+        slot: u32,
+        supervised: bool,
+    },
+    TriggerButton {
+        slot: u32,
+    },
+    ChooseLayer {
+        slot: u32,
+    },
+    CustomUiDraw {
+        slot: u32,
+        size: [u16; 2],
+    },
+    CustomUiClick {
+        slot: u32,
+        size: [u16; 2],
+        point: [u16; 2],
+    },
+    CustomUiDrag {
+        slot: u32,
+        size: [u16; 2],
+        start: [u16; 2],
+        end: [u16; 2],
+        steps: u8,
+    },
 }
 
 #[cfg(test)]
@@ -127,6 +162,7 @@ pub(crate) struct EffectControlCapabilities {
 /// How far a parameter inside a group is indented per nesting level.
 const GROUP_INDENT: f32 = 14.0;
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_effect_controls(
     ui: &mut egui::Ui,
@@ -136,6 +172,29 @@ pub(crate) fn show_effect_controls(
     busy: bool,
     capabilities: EffectControlCapabilities,
     text: EffectControlsText<'_>,
+) -> EffectControlsOutput {
+    show_effect_controls_with_custom_ui(
+        ui,
+        parameters,
+        defaults,
+        collapsed_groups,
+        busy,
+        capabilities,
+        text,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_effect_controls_with_custom_ui(
+    ui: &mut egui::Ui,
+    parameters: &mut [InteractiveParameter],
+    defaults: &[InteractiveParameter],
+    collapsed_groups: &mut BTreeSet<u32>,
+    busy: bool,
+    capabilities: EffectControlCapabilities,
+    text: EffectControlsText<'_>,
+    custom_ui: Option<&BTreeMap<u32, CustomUiSurfaceState>>,
 ) -> EffectControlsOutput {
     let mut intents = Vec::new();
     #[cfg(test)]
@@ -200,6 +259,7 @@ pub(crate) fn show_effect_controls(
                         busy,
                         capabilities,
                         text,
+                        custom_ui,
                         &mut intents,
                         #[cfg(test)]
                         &mut widgets,
@@ -332,6 +392,7 @@ fn show_parameter_row(
     busy: bool,
     capabilities: EffectControlCapabilities,
     text: EffectControlsText<'_>,
+    custom_ui: Option<&BTreeMap<u32, CustomUiSurfaceState>>,
     intents: &mut Vec<EffectControlIntent>,
     #[cfg(test)] widgets: &mut Vec<(u32, EffectControlRole, egui::Response)>,
 ) {
@@ -409,12 +470,22 @@ fn show_parameter_row(
                 });
             }
             "arbitrary_data" => {
-                ui.add(
-                    egui::TextEdit::singleline(
-                        parameter.debug_summary.get_or_insert_with(String::new),
-                    )
-                    .desired_width(f32::INFINITY),
-                );
+                if parameter.custom_ui_events & 4 != 0 {
+                    show_custom_ui_canvas(
+                        ui,
+                        parameter,
+                        custom_ui.and_then(|map| map.get(&parameter.slot)),
+                        busy,
+                        intents,
+                    );
+                } else {
+                    ui.add(
+                        egui::TextEdit::singleline(
+                            parameter.debug_summary.get_or_insert_with(String::new),
+                        )
+                        .desired_width(f32::INFINITY),
+                    );
+                }
             }
             "path" => {
                 ui.add(egui::DragValue::new(&mut parameter.value).range(0.0..=parameter.maximum));
@@ -492,6 +563,327 @@ fn show_parameter_row(
         });
     }
     ui.add_space(4.0);
+}
+
+fn resolved_custom_ui_size(parameter: &InteractiveParameter) -> [u16; 2] {
+    let [w, h] = parameter.control_size;
+    if w >= 16 && h >= 16 {
+        [w.min(2048), h.min(2048)]
+    } else {
+        [203, 120]
+    }
+}
+
+fn drawbot_color32(color: [f32; 4]) -> Color32 {
+    let to_u8 = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        to_u8(color[0]),
+        to_u8(color[1]),
+        to_u8(color[2]),
+        to_u8(color[3]),
+    )
+}
+
+fn build_drawbot_subpaths(
+    segments: &[DrawbotPathSegment],
+    map_pt: impl Fn(f32, f32) -> egui::Pos2,
+) -> Vec<(Vec<egui::Pos2>, bool)> {
+    let mut subpaths: Vec<(Vec<egui::Pos2>, bool)> = Vec::new();
+    let mut current: Vec<egui::Pos2> = Vec::new();
+    let mut current_raw: Option<[f32; 2]> = None;
+
+    for segment in segments {
+        match *segment {
+            DrawbotPathSegment::MoveTo { p: [x, y] } => {
+                if !current.is_empty() {
+                    subpaths.push((std::mem::take(&mut current), false));
+                }
+                current.push(map_pt(x, y));
+                current_raw = Some([x, y]);
+            }
+            DrawbotPathSegment::LineTo { p: [x, y] } => {
+                current.push(map_pt(x, y));
+                current_raw = Some([x, y]);
+            }
+            DrawbotPathSegment::CurveTo {
+                p: [x1, y1, x2, y2, x3, y3],
+            } => {
+                let [x0, y0] = current_raw.unwrap_or([x1, y1]);
+                const STEPS: usize = 12;
+                for step in 1..=STEPS {
+                    let t = step as f32 / STEPS as f32;
+                    let mt = 1.0 - t;
+                    let x = mt * mt * mt * x0
+                        + 3.0 * mt * mt * t * x1
+                        + 3.0 * mt * t * t * x2
+                        + t * t * t * x3;
+                    let y = mt * mt * mt * y0
+                        + 3.0 * mt * mt * t * y1
+                        + 3.0 * mt * t * t * y2
+                        + t * t * t * y3;
+                    current.push(map_pt(x, y));
+                }
+                current_raw = Some([x3, y3]);
+            }
+            DrawbotPathSegment::Rect { p: [x, y, w, h] } => {
+                if !current.is_empty() {
+                    subpaths.push((std::mem::take(&mut current), false));
+                }
+                subpaths.push((
+                    vec![
+                        map_pt(x, y),
+                        map_pt(x + w, y),
+                        map_pt(x + w, y + h),
+                        map_pt(x, y + h),
+                    ],
+                    true,
+                ));
+                current_raw = Some([x, y]);
+            }
+            DrawbotPathSegment::Arc {
+                p: [cx, cy, radius, start_deg, sweep_deg],
+            } => {
+                let steps = ((sweep_deg.abs() / 12.0).ceil() as usize).clamp(4, 32);
+                let mut last = [cx + radius, cy];
+                for step in 0..=steps {
+                    let angle = (start_deg + sweep_deg * (step as f32 / steps as f32)).to_radians();
+                    let px = cx + radius * angle.cos();
+                    let py = cy + radius * angle.sin();
+                    current.push(map_pt(px, py));
+                    last = [px, py];
+                }
+                current_raw = Some(last);
+            }
+            DrawbotPathSegment::Close => {
+                if !current.is_empty() {
+                    subpaths.push((std::mem::take(&mut current), true));
+                }
+                current_raw = None;
+            }
+        }
+    }
+    if !current.is_empty() {
+        subpaths.push((current, false));
+    }
+    subpaths
+}
+
+pub(crate) fn paint_drawbot_commands(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    surface_size: [u16; 2],
+    commands: &[DrawbotCommand],
+) {
+    let sw = f32::from(surface_size[0].max(1));
+    let sh = f32::from(surface_size[1].max(1));
+    let scale_x = rect.width() / sw;
+    let scale_y = rect.height() / sh;
+    let stroke_scale = scale_x.min(scale_y).max(0.25);
+    let map_pt = |x: f32, y: f32| egui::pos2(rect.min.x + x * scale_x, rect.min.y + y * scale_y);
+
+    for command in commands {
+        match command {
+            DrawbotCommand::PaintRect {
+                color,
+                rect: [x, y, w, h],
+            } => {
+                let r = egui::Rect::from_min_max(map_pt(*x, *y), map_pt(*x + *w, *y + *h));
+                painter.rect_filled(r, 0.0, drawbot_color32(*color));
+            }
+            DrawbotCommand::FillPath {
+                color, segments, ..
+            } => {
+                let fill = drawbot_color32(*color);
+                for (points, _) in build_drawbot_subpaths(segments, map_pt) {
+                    if points.len() >= 3 {
+                        painter.add(egui::Shape::convex_polygon(
+                            points,
+                            fill,
+                            egui::Stroke::NONE,
+                        ));
+                    }
+                }
+            }
+            DrawbotCommand::StrokePath {
+                color,
+                stroke_width,
+                segments,
+            }
+            | DrawbotCommand::OverlayStrokePath {
+                color,
+                stroke_width,
+                segments,
+            } => {
+                let stroke = egui::Stroke::new(
+                    (*stroke_width * stroke_scale).max(0.75),
+                    drawbot_color32(*color),
+                );
+                for (points, closed) in build_drawbot_subpaths(segments, map_pt) {
+                    if points.len() >= 2 {
+                        if closed {
+                            painter.add(egui::Shape::closed_line(points, stroke));
+                        } else {
+                            painter.add(egui::Shape::line(points, stroke));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn pointer_to_surface(pos: egui::Pos2, rect: egui::Rect, surface_size: [u16; 2]) -> [u16; 2] {
+    let nx = ((pos.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
+    let ny = ((pos.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
+    let max_x = surface_size[0].saturating_sub(1);
+    let max_y = surface_size[1].saturating_sub(1);
+    [
+        (nx * f32::from(max_x)).round() as u16,
+        (ny * f32::from(max_y)).round() as u16,
+    ]
+}
+
+fn show_custom_ui_canvas(
+    ui: &mut egui::Ui,
+    parameter: &mut InteractiveParameter,
+    state: Option<&CustomUiSurfaceState>,
+    busy: bool,
+    intents: &mut Vec<EffectControlIntent>,
+) {
+    let surface_size = state
+        .map(|s| s.surface_size)
+        .filter(|&[w, h]| w >= 16 && h >= 16)
+        .unwrap_or_else(|| resolved_custom_ui_size(parameter));
+    let avail_w = ui.available_width().clamp(120.0, 320.0);
+    let aspect = f32::from(surface_size[1]) / f32::from(surface_size[0].max(1));
+    let display_h = (avail_w * aspect).clamp(64.0, 240.0);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(avail_w, display_h),
+        egui::Sense::click_and_drag(),
+    );
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
+    );
+
+    if let Some(surface) = state {
+        if !surface.commands.is_empty() {
+            paint_drawbot_commands(&painter, rect, surface_size, &surface.commands);
+        } else if surface.loading {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Drawing...",
+                egui::FontId::proportional(11.0),
+                ui.visuals().weak_text_color(),
+            );
+        } else if let Some(error) = &surface.error {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                error,
+                egui::FontId::proportional(10.5),
+                ui.visuals().error_fg_color,
+            );
+        } else {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "No Drawbot output",
+                egui::FontId::proportional(11.0),
+                ui.visuals().weak_text_color(),
+            );
+        }
+    } else {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Click Redraw to render Custom UI",
+            egui::FontId::proportional(11.0),
+            ui.visuals().weak_text_color(),
+        );
+    }
+
+    if !busy && parameter.enabled {
+        let drag_key = egui::Id::new(("custom_ui_drag_start", parameter.slot));
+        if response.drag_started() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let start = pointer_to_surface(pos, rect, surface_size);
+                ui.ctx().data_mut(|data| data.insert_temp(drag_key, start));
+            }
+        }
+        if response.drag_stopped() {
+            let start = ui
+                .ctx()
+                .data_mut(|data| data.remove_temp::<[u16; 2]>(drag_key));
+            if let (Some(start), Some(pos)) = (start, response.interact_pointer_pos()) {
+                let end = pointer_to_surface(pos, rect, surface_size);
+                let dx = start[0].abs_diff(end[0]);
+                let dy = start[1].abs_diff(end[1]);
+                if dx >= 2 || dy >= 2 {
+                    intents.push(EffectControlIntent::CustomUiDrag {
+                        slot: parameter.slot,
+                        size: surface_size,
+                        start,
+                        end,
+                        steps: 4,
+                    });
+                } else {
+                    intents.push(EffectControlIntent::CustomUiClick {
+                        slot: parameter.slot,
+                        size: surface_size,
+                        point: end,
+                    });
+                }
+            }
+        } else if response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let point = pointer_to_surface(pos, rect, surface_size);
+                intents.push(EffectControlIntent::CustomUiClick {
+                    slot: parameter.slot,
+                    size: surface_size,
+                    point,
+                });
+            }
+        }
+    }
+
+    if let Some(surface) = state
+        && let Some(error) = &surface.error
+        && !surface.commands.is_empty()
+    {
+        ui.label(
+            RichText::new(error)
+                .size(10.5)
+                .color(ui.visuals().error_fg_color),
+        );
+    }
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!busy, egui::Button::new("Redraw").small())
+            .clicked()
+        {
+            intents.push(EffectControlIntent::CustomUiDraw {
+                slot: parameter.slot,
+                size: surface_size,
+            });
+        }
+        egui::CollapsingHeader::new("Raw")
+            .id_salt(("custom_ui_raw", parameter.slot))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(
+                        parameter.debug_summary.get_or_insert_with(String::new),
+                    )
+                    .desired_width(f32::INFINITY),
+                );
+            });
+    });
 }
 
 #[cfg(test)]
@@ -1486,5 +1878,86 @@ mod tests {
             });
             assert_eq!(disabled, 150.0);
         });
+    }
+
+    #[test]
+    fn custom_ui_canvas_paints_drawbot_commands_and_emits_redraw_intent() {
+        let mut param = InteractiveParameter {
+            slot: 8,
+            name: "Grain Curve".into(),
+            kind: "arbitrary_data".into(),
+            minimum: 0.0,
+            maximum: 0.0,
+            value: 0.0,
+            use_declared_default: false,
+            choices: Vec::new(),
+            color: [255, 0, 0, 0],
+            color_float: None,
+            components: [0.0; 3],
+            component_count: 0,
+            layer_path: None,
+            enabled: true,
+            visible: true,
+            supervised: false,
+            debug_summary: Some("curve=default".into()),
+            custom_ui_events: 4,
+            control_size: [200, 100],
+        };
+        let mut surfaces = BTreeMap::new();
+        surfaces.insert(
+            8,
+            CustomUiSurfaceState {
+                surface_size: [200, 100],
+                commands: vec![
+                    DrawbotCommand::PaintRect {
+                        color: [0.1, 0.1, 0.1, 1.0],
+                        rect: [0.0, 0.0, 200.0, 100.0],
+                    },
+                    DrawbotCommand::StrokePath {
+                        color: [0.9, 0.6, 0.2, 1.0],
+                        stroke_width: 2.0,
+                        segments: vec![
+                            DrawbotPathSegment::MoveTo { p: [0.0, 100.0] },
+                            DrawbotPathSegment::CurveTo {
+                                p: [60.0, 80.0, 140.0, 20.0, 200.0, 0.0],
+                            },
+                        ],
+                    },
+                    DrawbotCommand::FillPath {
+                        color: [0.3, 0.7, 0.9, 0.8],
+                        fill_type: 1,
+                        segments: vec![DrawbotPathSegment::Arc {
+                            p: [100.0, 50.0, 8.0, 0.0, 360.0],
+                        }],
+                    },
+                ],
+                loading: false,
+                error: None,
+            },
+        );
+        let ctx = egui::Context::default();
+        let mut collapsed = BTreeSet::new();
+        let defaults = vec![param.clone()];
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut params = vec![param.clone()];
+                let output = show_effect_controls_with_custom_ui(
+                    ui,
+                    &mut params,
+                    &defaults,
+                    &mut collapsed,
+                    false,
+                    EffectControlCapabilities {
+                        choose_layer: true,
+                        trigger_button: true,
+                    },
+                    EffectControlsText::default(),
+                    Some(&surfaces),
+                );
+                assert!(output.intents.is_empty());
+                param = params.into_iter().next().unwrap();
+            });
+        });
+        assert_eq!(param.debug_summary.as_deref(), Some("curve=default"));
     }
 }

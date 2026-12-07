@@ -162,6 +162,9 @@ pub(in crate::windows) struct HarnessApp {
         Vec<aexcompat_broker::image_render::InteractiveParameter>,
     /// Group (topic) slots twirled closed in Effect Controls.
     pub(in crate::windows) collapsed_groups: std::collections::BTreeSet<u32>,
+    pub(in crate::windows) custom_ui_surfaces:
+        std::collections::BTreeMap<u32, crate::shared_ui::CustomUiSurfaceState>,
+    pub(in crate::windows) pending_custom_ui_draw: Option<(u32, [u16; 2])>,
     pub(in crate::windows) parameter_inspection_state: ParameterInspectionState,
     pub(in crate::windows) host_context: Option<aexcompat_broker::render_request::HostContext>,
     pub(in crate::windows) smart_render: bool,
@@ -247,6 +250,8 @@ impl HarnessApp {
             parameters: Vec::new(),
             parameter_defaults: Vec::new(),
             collapsed_groups: std::collections::BTreeSet::new(),
+            custom_ui_surfaces: std::collections::BTreeMap::new(),
+            pending_custom_ui_draw: None,
             parameter_inspection_state: ParameterInspectionState::NotSelected,
             host_context: None,
             smart_render: false,
@@ -306,6 +311,8 @@ impl HarnessApp {
 
     pub(in crate::windows) fn close_selected_aex(&mut self) {
         self.close_live_session();
+        self.custom_ui_surfaces.clear();
+        self.pending_custom_ui_draw = None;
         self.selection = None;
         self.session_approved = false;
         self.dependencies.clear();

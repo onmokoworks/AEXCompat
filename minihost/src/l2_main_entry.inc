@@ -2228,7 +2228,8 @@ aexcompat::worker_runtime::invocation::InvocationState invocation;
       (invocation.adjust_cursor_mode || invocation.draw_event_mode ||
        invocation.click_event_mode || invocation.drag_event_mode ||
        invocation.ui_lifecycle_mode || invocation.ui_idle_mode ||
-       invocation.ui_keydown_mode || invocation.ui_mouse_exited_mode)) {
+       invocation.ui_keydown_mode || invocation.ui_mouse_exited_mode ||
+       invocation.custom_ui_interact_mode)) {
     return run_ui_event_route(
         {&invocation, entry, &input, &output, global_error, params_error,
          parameter_count_contract_valid, &session,

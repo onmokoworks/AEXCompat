@@ -4023,3 +4023,76 @@ fn cleanup_contained_report_contract_rejects_mutations() {
         );
     }
 }
+
+#[test]
+fn custom_ui_draw_result_parses_drawbot_commands_and_rejects_invalid_geometry() {
+    use super::inspection_and_probes::{
+        DrawbotCommand, DrawbotPathSegment, parse_custom_ui_draw_result,
+    };
+
+    let report = json!({
+        "status": "event_completed",
+        "event_assignments_applied": true,
+        "handle_lifetimes_balanced": true,
+        "suite_leases_balanced": true,
+        "target_slot": 8,
+        "surface_size": [240, 120],
+        "changed_value": true,
+        "invalidated": true,
+        "updated_arbitrary_summary": "grain_preset=3",
+        "drawbot_commands_truncated": false,
+        "drawbot_commands": [
+            {"kind": "paint_rect", "color": [0.1, 0.2, 0.3, 1.0], "rect": [0.0, 0.0, 240.0, 120.0]},
+            {
+                "kind": "fill_path",
+                "color": [0.8, 0.4, 0.2, 0.9],
+                "fill_type": 1,
+                "segments": [
+                    {"op": "move_to", "p": [10.0, 10.0]},
+                    {"op": "line_to", "p": [100.0, 10.0]},
+                    {"op": "curve_to", "p": [110.0, 20.0, 110.0, 40.0, 100.0, 50.0]},
+                    {"op": "arc", "p": [50.0, 50.0, 12.0, 0.0, 180.0]},
+                    {"op": "close"}
+                ]
+            },
+            {
+                "kind": "stroke_path",
+                "color": [1.0, 1.0, 1.0, 1.0],
+                "stroke_width": 2.0,
+                "segments": [{"op": "rect", "p": [4.0, 4.0, 32.0, 32.0]}]
+            }
+        ]
+    });
+    let parsed = parse_custom_ui_draw_result(report.clone(), 8, [203, 120])
+        .expect("valid custom UI draw result must parse");
+    assert_eq!(parsed.slot, 8);
+    assert_eq!(parsed.surface_size, [240, 120]);
+    assert!(parsed.changed_value);
+    assert!(parsed.invalidated);
+    assert_eq!(
+        parsed.updated_arbitrary_summary.as_deref(),
+        Some("grain_preset=3")
+    );
+    assert_eq!(parsed.commands.len(), 3);
+    assert!(matches!(
+        &parsed.commands[1],
+        DrawbotCommand::FillPath { segments, .. }
+            if matches!(segments.first(), Some(DrawbotPathSegment::MoveTo { .. }))
+                && matches!(segments.last(), Some(DrawbotPathSegment::Close))
+    ));
+
+    // Reject negative rect width
+    let mut bad_rect = report.clone();
+    bad_rect["drawbot_commands"][0]["rect"] = json!([0.0, 0.0, -5.0, 10.0]);
+    assert!(parse_custom_ui_draw_result(bad_rect, 8, [203, 120]).is_err());
+
+    // Reject zero stroke width
+    let mut bad_stroke = report.clone();
+    bad_stroke["drawbot_commands"][2]["stroke_width"] = json!(0.0);
+    assert!(parse_custom_ui_draw_result(bad_stroke, 8, [203, 120]).is_err());
+
+    // Reject unbalanced handles
+    let mut bad_handles = report;
+    bad_handles["handle_lifetimes_balanced"] = json!(false);
+    assert!(parse_custom_ui_draw_result(bad_handles, 8, [203, 120]).is_err());
+}

@@ -179,13 +179,15 @@ int run_ui_event_route(const UiEventRouteRequest& request,
     return session.finish(19);
   }
   const char* event_target =
-      invocation.drag_event_mode || invocation.ui_mouse_exited_mode ||
-              (!registered_effect_ui && registered_layer_ui)
-          ? "layer"
-          : (!registered_effect_ui && !registered_layer_ui &&
-                     registered_comp_ui
-                 ? "comp"
-                 : "effect_controls");
+      invocation.custom_ui_interact_mode
+          ? "effect_controls"
+          : (invocation.drag_event_mode || invocation.ui_mouse_exited_mode ||
+                     (!registered_effect_ui && registered_layer_ui)
+                 ? "layer"
+                 : (!registered_effect_ui && !registered_layer_ui &&
+                            registered_comp_ui
+                        ? "comp"
+                        : "effect_controls"));
   if (invocation.ui_mouse_exited_mode && !registered_layer_ui)
     event_target = "comp";
   *request.ui_context_window_type =
@@ -204,6 +206,9 @@ int run_ui_event_route(const UiEventRouteRequest& request,
        invocation.click_x, invocation.click_y, invocation.drag_end_x,
        invocation.drag_end_y, invocation.drag_steps, invocation.keydown_code,
        invocation.keydown_modifiers, *request.ui_context_window_type,
+       invocation.custom_ui_interact_mode, invocation.custom_ui_interact_click,
+       invocation.custom_ui_interact_drag, invocation.custom_ui_target_slot,
+       invocation.custom_ui_surface_width, invocation.custom_ui_surface_height,
        request.ui_context_pointer, request.ui_context,
        request.ui_context_plugin_state, request.ui_transform_point,
        request.ui_transform_point_simple},
@@ -239,7 +244,12 @@ int run_ui_event_route(const UiEventRouteRequest& request,
       {invocation.ui_lifecycle_mode, invocation.ui_idle_mode,
        invocation.ui_keydown_mode, invocation.ui_mouse_exited_mode,
        invocation.draw_event_mode, invocation.drag_event_mode,
-       invocation.click_event_mode, invocation.drag_steps,
+       invocation.click_event_mode, invocation.custom_ui_interact_mode,
+       invocation.custom_ui_interact_click, invocation.custom_ui_interact_drag,
+       ui_result.target_slot, ui_result.surface_width, ui_result.surface_height,
+       ui_result.follow_up_draw_dispatched, ui_result.follow_up_draw_error,
+       ui_result.has_updated_arbitrary_summary, ui_result.updated_arbitrary_summary,
+       invocation.drag_steps,
        invocation.keydown_code, invocation.keydown_modifiers, event_target,
        event_error, ui_result.cursor, ui_result.event_out_flags,
        ui_result.changed_value, ui_result.lifecycle_errors,

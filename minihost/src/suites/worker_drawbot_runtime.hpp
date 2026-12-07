@@ -28,6 +28,7 @@ void set_custom_ui_context_tool(int32_t context);
 // True when the live Drawbot object table is empty; the object storage stays
 // private to the owner TU.
 bool drawbot_objects_empty();
+void clear_recorded_drawbot_commands();
 
 int32_t __cdecl drawbot_get_supplier(void* draw, void** supplier);
 int32_t __cdecl drawbot_get_surface(void* draw, void** surface);
@@ -36,10 +37,23 @@ int32_t __cdecl drawbot_new_brush(void* supplier, const float* color, void** bru
 int32_t __cdecl drawbot_new_path(void* supplier, void** path);
 int32_t __cdecl drawbot_release_object(void* object);
 int32_t __cdecl drawbot_add_rect(void* path, const float* rect);
+int32_t __cdecl drawbot_path_move_to(void* path, float x, float y);
+int32_t __cdecl drawbot_path_line_to(void* path, float x, float y);
+int32_t __cdecl drawbot_path_add_curve_to(void* path, const float* pt1,
+                                          const float* pt2, const float* pt3);
+int32_t __cdecl drawbot_path_add_arc(void* path, const float* center,
+                                     float radius, float start_angle,
+                                     float sweep_angle);
+int32_t __cdecl drawbot_path_close(void* path);
 int32_t __cdecl drawbot_path_point(void* path, float x, float y);
+int32_t __cdecl drawbot_surface_push_state(void* surface);
+int32_t __cdecl drawbot_surface_pop_state(void* surface);
 int32_t __cdecl drawbot_paint_rect(void* surface, const float* color, const float* rect);
 int32_t __cdecl drawbot_fill_path(void* surface, void* brush, void* path, int32_t fill_type);
 int32_t __cdecl drawbot_stroke_path(void* surface, void* pen, void* path);
+int32_t __cdecl drawbot_surface_set_aa(void* surface, int32_t policy);
+int32_t __cdecl drawbot_surface_get_aa(void* surface, int32_t* policy);
+int32_t __cdecl drawbot_surface_flush(void* surface);
 int32_t __cdecl get_drawing_reference(void* context, void** drawing);
 int32_t __cdecl app_get_background_color(uint16_t* color);
 int32_t __cdecl app_get_color(int16_t color_type, uint16_t* color);

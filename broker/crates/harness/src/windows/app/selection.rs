@@ -142,6 +142,8 @@ impl HarnessApp {
         self.parameters.clear();
         self.parameter_defaults.clear();
         self.collapsed_groups.clear();
+        self.custom_ui_surfaces.clear();
+        self.pending_custom_ui_draw = None;
         self.parameter_inspection_state = if self.selection.is_some() {
             ParameterInspectionState::Failed
         } else {
@@ -394,6 +396,8 @@ impl HarnessApp {
                 self.parameters.clear();
                 self.parameter_defaults.clear();
                 self.collapsed_groups.clear();
+                self.custom_ui_surfaces.clear();
+                self.pending_custom_ui_draw = None;
                 self.audio_input = None;
                 self.audio_effect_only = false;
                 self.smart_render = false;

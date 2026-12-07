@@ -13,6 +13,7 @@ pub(super) enum TaskKind {
     IdentifyAex,
     InspectParameters,
     RenderChain,
+    CustomUiInteract(u32),
 }
 
 pub(super) fn prepare_render_preview(

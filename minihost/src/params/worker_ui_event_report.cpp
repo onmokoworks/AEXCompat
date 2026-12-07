@@ -34,6 +34,8 @@ auto& g_drawbot_get_supplier_calls = g_custom_ui_telemetry.drawbot_get_supplier_
 auto& g_drawbot_get_surface_calls = g_custom_ui_telemetry.drawbot_get_surface_calls;
 auto& g_drawbot_get_drawing_ref_calls = g_custom_ui_telemetry.drawbot_get_drawing_ref_calls;
 auto& g_drawbot_fill_colors = g_custom_ui_telemetry.drawbot_fill_colors;
+auto& g_drawbot_commands = g_custom_ui_telemetry.drawbot_commands;
+auto& g_drawbot_commands_truncated = g_custom_ui_telemetry.drawbot_commands_truncated;
 auto& g_overlay_stroke_path_calls = g_custom_ui_telemetry.overlay_stroke_path_calls;
 auto& g_app_get_background_color_calls = g_custom_ui_telemetry.app_get_background_color_calls;
 auto& g_app_color_picker_calls = g_custom_ui_telemetry.app_color_picker_calls;
@@ -44,6 +46,78 @@ auto& g_ui_drag_calls = g_custom_ui_telemetry.ui_drag_calls;
 auto& g_ui_drag_requested = g_custom_ui_telemetry.ui_drag_requested;
 auto& g_ui_drag_terminated = g_custom_ui_telemetry.ui_drag_terminated;
 auto& g_ui_coordinate_transform_calls = g_custom_ui_telemetry.ui_coordinate_transform_calls;
+
+float safe_json_float(float value) {
+  return std::isfinite(value) ? value : 0.0f;
+}
+
+void emit_drawbot_commands_json(std::ostream& out) {
+  using aexcompat::worker_runtime::ui_event_execution::DrawbotCommandKind;
+  using aexcompat::worker_runtime::ui_event_execution::DrawbotPathSegmentKind;
+  out << '[';
+  for (std::size_t i = 0; i < g_drawbot_commands.size(); ++i) {
+    if (i) out << ',';
+    const auto& cmd = g_drawbot_commands[i];
+    const char* kind_str = "paint_rect";
+    switch (cmd.kind) {
+      case DrawbotCommandKind::PaintRect: kind_str = "paint_rect"; break;
+      case DrawbotCommandKind::FillPath: kind_str = "fill_path"; break;
+      case DrawbotCommandKind::StrokePath: kind_str = "stroke_path"; break;
+      case DrawbotCommandKind::OverlayStrokePath: kind_str = "overlay_stroke_path"; break;
+    }
+    out << "{\"kind\":\"" << kind_str << "\",\"color\":["
+        << safe_json_float(cmd.color[0]) << ',' << safe_json_float(cmd.color[1]) << ','
+        << safe_json_float(cmd.color[2]) << ',' << safe_json_float(cmd.color[3]) << ']';
+    if (cmd.kind == DrawbotCommandKind::PaintRect) {
+      out << ",\"rect\":[" << safe_json_float(cmd.rect[0]) << ',' << safe_json_float(cmd.rect[1])
+          << ',' << safe_json_float(cmd.rect[2]) << ',' << safe_json_float(cmd.rect[3]) << ']';
+    } else {
+      if (cmd.kind == DrawbotCommandKind::StrokePath ||
+          cmd.kind == DrawbotCommandKind::OverlayStrokePath) {
+        out << ",\"stroke_width\":" << safe_json_float(cmd.stroke_width);
+      } else if (cmd.kind == DrawbotCommandKind::FillPath) {
+        out << ",\"fill_type\":" << cmd.fill_type;
+      }
+      out << ",\"segments\":[";
+      for (std::size_t s = 0; s < cmd.segments.size(); ++s) {
+        if (s) out << ',';
+        const auto& seg = cmd.segments[s];
+        switch (seg.kind) {
+          case DrawbotPathSegmentKind::MoveTo:
+            out << "{\"op\":\"move_to\",\"p\":[" << safe_json_float(seg.params[0]) << ','
+                << safe_json_float(seg.params[1]) << "]}";
+            break;
+          case DrawbotPathSegmentKind::LineTo:
+            out << "{\"op\":\"line_to\",\"p\":[" << safe_json_float(seg.params[0]) << ','
+                << safe_json_float(seg.params[1]) << "]}";
+            break;
+          case DrawbotPathSegmentKind::CurveTo:
+            out << "{\"op\":\"curve_to\",\"p\":[" << safe_json_float(seg.params[0]) << ','
+                << safe_json_float(seg.params[1]) << ',' << safe_json_float(seg.params[2]) << ','
+                << safe_json_float(seg.params[3]) << ',' << safe_json_float(seg.params[4]) << ','
+                << safe_json_float(seg.params[5]) << "]}";
+            break;
+          case DrawbotPathSegmentKind::Rect:
+            out << "{\"op\":\"rect\",\"p\":[" << safe_json_float(seg.params[0]) << ','
+                << safe_json_float(seg.params[1]) << ',' << safe_json_float(seg.params[2]) << ','
+                << safe_json_float(seg.params[3]) << "]}";
+            break;
+          case DrawbotPathSegmentKind::Arc:
+            out << "{\"op\":\"arc\",\"p\":[" << safe_json_float(seg.params[0]) << ','
+                << safe_json_float(seg.params[1]) << ',' << safe_json_float(seg.params[2]) << ','
+                << safe_json_float(seg.params[3]) << ',' << safe_json_float(seg.params[4]) << "]}";
+            break;
+          case DrawbotPathSegmentKind::Close:
+            out << "{\"op\":\"close\"}";
+            break;
+        }
+      }
+      out << ']';
+    }
+    out << '}';
+  }
+  out << ']';
+}
 }  // namespace
 
 bool emit_ui_event_completion_report(const UiEventCompletionInputs& in) {
@@ -63,8 +137,13 @@ bool emit_ui_event_completion_report(const UiEventCompletionInputs& in) {
   const int32_t event_sequence_setdown_error = in.event_sequence_setdown_error;
   const int32_t event_setdown_error = in.event_setdown_error;
   const char* event_target = in.event_target;
-  const bool event_contract = (in.ui_lifecycle_mode || in.ui_idle_mode || in.ui_keydown_mode ||
-      in.ui_mouse_exited_mode)
+  const bool event_contract = in.custom_ui_interact_mode
+      ? event_assignments_applied && event_error == 0 &&
+          (!in.follow_up_draw_dispatched || in.follow_up_draw_error == 0) &&
+          g_drawbot_objects_created == g_drawbot_objects_released &&
+          in.drawbot_objects_empty && g_drawbot_invalid_operations == 0
+      : (in.ui_lifecycle_mode || in.ui_idle_mode || in.ui_keydown_mode ||
+          in.ui_mouse_exited_mode)
       ? std::all_of(lifecycle_errors.begin(),
             lifecycle_errors.begin() +
                 ((in.ui_idle_mode || in.ui_keydown_mode || in.ui_mouse_exited_mode) ? 5 : 4),
@@ -91,13 +170,16 @@ bool emit_ui_event_completion_report(const UiEventCompletionInputs& in) {
             << (event_contract && event_sequence_setdown_error == 0 &&
                 defaults_disposed && handle_lifetimes_balanced()
                 ? "event_completed" : "event_failed")
-            << "\",\"event_type\":\"" << (in.ui_mouse_exited_mode ? "ui_mouse_exited" :
+            << "\",\"event_type\":\"" << (in.custom_ui_interact_mode
+                ? (in.custom_ui_interact_drag ? "interact_drag"
+                   : (in.custom_ui_interact_click ? "interact_click" : "interact_draw"))
+                : (in.ui_mouse_exited_mode ? "ui_mouse_exited" :
                 (in.ui_keydown_mode ? "ui_keydown" :
                 (in.ui_idle_mode ? "ui_idle" :
                 (in.ui_lifecycle_mode ? "ui_lifecycle" :
                 (in.draw_event_mode ? "draw" :
                 (in.drag_event_mode ? "drag_sequence" :
-                 (in.click_event_mode ? "do_click" : "adjust_cursor")))))))
+                 (in.click_event_mode ? "do_click" : "adjust_cursor"))))))))
             << "\",\"event_target\":\"" << event_target
             << "\",\"event_error\":" << event_error
             << ",\"cursor\":" << cursor << ",\"event_out_flags\":" << event_out_flags
@@ -156,7 +238,22 @@ bool emit_ui_event_completion_report(const UiEventCompletionInputs& in) {
             << ",\"sequence_setdown_error\":" << event_sequence_setdown_error
             << ",\"requested_parameters\":"
             << in.requested_parameters_json_text
-            << ",\"global_setdown_error\":" << event_setdown_error << "}\n";
+            << ",\"target_slot\":" << in.target_slot
+            << ",\"surface_size\":[" << in.surface_width << ',' << in.surface_height << ']'
+            << ",\"follow_up_draw_dispatched\":" << (in.follow_up_draw_dispatched ? "true" : "false")
+            << ",\"follow_up_draw_error\":" << in.follow_up_draw_error
+            << ",\"invalidated\":" << ((g_app_invalidate_rect_calls > 0 || changed_value) ? "true" : "false")
+            << ",\"updated_arbitrary_summary\":";
+  if (in.has_updated_arbitrary_summary) {
+    std::cout << '"' << escape(in.updated_arbitrary_summary) << '"';
+  } else {
+    std::cout << "null";
+  }
+  std::cout << ",\"drawbot_commands_truncated\":"
+            << (g_drawbot_commands_truncated ? "true" : "false")
+            << ",\"drawbot_commands\":";
+  emit_drawbot_commands_json(std::cout);
+  std::cout << ",\"global_setdown_error\":" << event_setdown_error << "}\n";
   return event_contract && event_sequence_setdown_error == 0 &&
       defaults_disposed && handle_lifetimes_balanced() && event_setdown_error == 0;
 }
