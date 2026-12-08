@@ -36,14 +36,15 @@ broker\target\release\aexcompat-harness.exe --headless --print-cli-contract
 ```
 
 `commands[]` の各要素に `argv` (引数の並び)、`result` (stdout に出る JSON の種類)、
-`note` (制約) がある。人間向けの短い一覧は `--headless --help`。
+`note` (制約、ある場合のみ) がある。人間向けの短い一覧は `--headless --help`。
 
 contract から読み取りにくい点:
 
 - **`--headless` を常に先頭に付ける。** 付けずに引数を間違えると、エラーにならず
   GUI が開いて戻ってこない。付けていれば構造化エラーを stderr に出して exit 64 で終わる。
 - 成功時は stdout に JSON、失敗時は stderr に診断を出して非 0 で終わる。stdout の
-  JSON は 1 回の実行で 1 つ。
+  JSON は 1 回の実行で 1 つ。例外として `--compare-images` の不一致 (exit 2) と
+  `--render-request-batch` の失敗 (exit 1) は stdout に JSON を出す。
 - `--render-experimental-session` は末尾の slot/value なしの 8 引数、
   `--render-experimental-session-param` は slot と value を足した 10 引数
   (どちらも先頭のコマンド名を除いた数)。
@@ -92,9 +93,10 @@ harness は worker を一時ディレクトリ (`std::env::temp_dir()`、Windows
 | `--render-experimental` など他の render 系の一部 | `... session open failed: trusted worker staging failed: <原因>` の形で生メッセージ |
 
 `redacted` しか出ないときは、同じ AEX で `--render-experimental-session-param` を
-1 回実行して stderr を見る。slot と value は何でもよい。原因が出るのは slot の
-検証より前で、ステージングが通った場合は `parameter slot N was not discovered`
-などで止まるだけである。
+1 回実行して stderr を見る。slot と value には存在しない値 (`999999 0` など) を
+渡す。ステージングの原因は slot の検証より前に出て、ステージングが通った場合は
+`parameter slot 999999 was not discovered` で止まる。実在する slot を渡すと
+そのまま render まで進むので避ける。
 
 原因文の OS エラー部分は Windows の表示言語で出るので、`(os error N)` の番号で判断する:
 
@@ -127,8 +129,8 @@ broker\target\release\aexcompat-harness.exe --headless --compare-images <before.
 
 **比較は両方を 8bit RGBA に落としてから行う。** `argb16` / `argb32f` の結果を
 PNG 同士で比べると、8bit 未満の差は見えない (副ファイル `output_raw` は比較
-されない)。深い形式の差を見るときは `output_raw` のバイト列か、JSON の
-`output_sha256` を比べる。
+されない)。JSON の `output_sha256` も 8bit 画素のハッシュなので同じく見えない。
+深い形式の差を見るときは `output_raw` のファイル (バイト列かそのハッシュ) を比べる。
 
 exit 0 は 8bit での一致、2 は不一致。どちらも stdout に JSON が出て、`status`
 (`pixel_exact` / `pixel_difference`)、`differing_pixels`、`max_channel_error`、
