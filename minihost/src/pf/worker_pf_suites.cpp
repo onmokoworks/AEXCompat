@@ -7,11 +7,14 @@
 #include "worker_world_safety.hpp"
 
 #ifdef _WIN32
+#include "worker_active_plugin_context.hpp"
 #include <windows.h>
 #endif
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,7 +22,9 @@
 #include <limits>
 #include <iostream>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -32,7 +37,161 @@ using aexcompat::world_safety::bounded_argb8_world;
 
 namespace {
 
+constexpr int32_t kPfErrInternalStructDamaged = 512;
 constexpr int32_t kPfErrBadCallbackParam = 516;
+constexpr uint32_t kMaxIterateWorkers = 16;
+constexpr uint64_t kParallelIterateMinPixels = 4096;
+
+thread_local int32_t g_iterate_nesting_depth = 0;
+// Self-test hook: when >= 0, fail helper-thread creation after spawning this
+// many threads so verify_iterate_suites() can deterministically exercise
+// thread-creation failure fallback and join-before-return.
+int32_t g_iterate_test_fail_spawn_after = -1;
+
+struct IterateNestingGuard {
+  int32_t previous{};
+  explicit IterateNestingGuard(int32_t next) noexcept
+      : previous(g_iterate_nesting_depth) {
+    g_iterate_nesting_depth = next;
+  }
+  ~IterateNestingGuard() noexcept { g_iterate_nesting_depth = previous; }
+  IterateNestingGuard(const IterateNestingGuard&) = delete;
+  IterateNestingGuard& operator=(const IterateNestingGuard&) = delete;
+};
+
+struct WorkerThreadGroup {
+  std::atomic<bool>& stop_requested;
+  std::vector<std::thread> threads;
+
+  explicit WorkerThreadGroup(std::atomic<bool>& stop) noexcept
+      : stop_requested(stop) {}
+
+  void join_all() noexcept {
+    for (auto& worker : threads) {
+      if (worker.joinable()) worker.join();
+    }
+    threads.clear();
+  }
+
+  ~WorkerThreadGroup() noexcept {
+    stop_requested.store(true, std::memory_order_release);
+    join_all();
+  }
+
+  WorkerThreadGroup(const WorkerThreadGroup&) = delete;
+  WorkerThreadGroup& operator=(const WorkerThreadGroup&) = delete;
+};
+
+bool compute_walk_byte_span(const unsigned char* base, int32_t rowbytes,
+                            int32_t pixel_bytes, const LegacyRect& bounds,
+                            uintptr_t& begin_addr, uintptr_t& end_addr) noexcept {
+  if (!base || rowbytes <= 0 || pixel_bytes <= 0 ||
+      bounds.left < 0 || bounds.top < 0 ||
+      bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
+    return false;
+  }
+  const uint64_t row_bytes_u64 = static_cast<uint64_t>(rowbytes);
+  const uint64_t min_row_bytes =
+      static_cast<uint64_t>(bounds.right) * static_cast<uint64_t>(pixel_bytes);
+  if (row_bytes_u64 < min_row_bytes) return false;
+  const uint64_t start_offset =
+      static_cast<uint64_t>(bounds.top) * row_bytes_u64 +
+      static_cast<uint64_t>(bounds.left) * static_cast<uint64_t>(pixel_bytes);
+  const uint64_t end_offset =
+      static_cast<uint64_t>(bounds.bottom - 1) * row_bytes_u64 + min_row_bytes;
+  if (end_offset < start_offset) return false;
+  const uintptr_t base_addr = reinterpret_cast<uintptr_t>(base);
+  if (start_offset > std::numeric_limits<uintptr_t>::max() - base_addr ||
+      end_offset > std::numeric_limits<uintptr_t>::max() - base_addr) {
+    return false;
+  }
+  begin_addr = base_addr + static_cast<uintptr_t>(start_offset);
+  end_addr = base_addr + static_cast<uintptr_t>(end_offset);
+  return begin_addr < end_addr;
+}
+
+bool iterate_buffers_safe_for_parallel(bool has_source,
+                                       const unsigned char* source,
+                                       int32_t source_rowbytes,
+                                       const unsigned char* destination,
+                                       int32_t destination_rowbytes,
+                                       int32_t pixel_bytes,
+                                       const LegacyRect& bounds) noexcept {
+  uintptr_t dst_begin{}, dst_end{};
+  if (!compute_walk_byte_span(destination, destination_rowbytes, pixel_bytes,
+                              bounds, dst_begin, dst_end)) {
+    return false;
+  }
+  if (!has_source) return true;
+  if (source == destination && source_rowbytes == destination_rowbytes) {
+    return true;
+  }
+  uintptr_t src_begin{}, src_end{};
+  if (!compute_walk_byte_span(source, source_rowbytes, pixel_bytes, bounds,
+                              src_begin, src_end)) {
+    return false;
+  }
+  return src_end <= dst_begin || dst_end <= src_begin;
+}
+
+uint32_t compute_iterate_worker_count(int32_t rows, int32_t cols) noexcept {
+  if (rows < 2 || cols <= 0) return 1;
+  const uint64_t total_pixels =
+      static_cast<uint64_t>(rows) * static_cast<uint64_t>(cols);
+  if (total_pixels < kParallelIterateMinPixels) return 1;
+  const uint32_t hw = std::thread::hardware_concurrency();
+  if (hw <= 1) return 1;
+  return std::min<uint32_t>({hw, kMaxIterateWorkers, static_cast<uint32_t>(rows)});
+}
+
+int32_t run_iterate_row_seh(int32_t y, int32_t left, int32_t right,
+                            int32_t pixel_bytes, bool has_source,
+                            unsigned char* source, int32_t source_rowbytes,
+                            unsigned char* destination,
+                            int32_t destination_rowbytes, void* refcon,
+                            IteratePixelRaw pixel_function) {
+#ifdef _WIN32
+  constexpr unsigned long kMsvcCppExceptionCode = 0xE06D7363UL;
+  __try {
+#endif
+    unsigned char* dst_row =
+        destination + static_cast<std::size_t>(y) * destination_rowbytes;
+    unsigned char* src_row = has_source
+        ? source + static_cast<std::size_t>(y) * source_rowbytes
+        : nullptr;
+    for (int32_t x = left; x < right; ++x) {
+      const std::size_t x_offset = static_cast<std::size_t>(x) * pixel_bytes;
+      void* destination_pixel = dst_row + x_offset;
+      void* source_pixel = has_source ? static_cast<void*>(src_row + x_offset)
+                                      : destination_pixel;
+      const int32_t error =
+          pixel_function(refcon, x, y, source_pixel, destination_pixel);
+      if (error != 0) return error;
+    }
+    return 0;
+#ifdef _WIN32
+  } __except (GetExceptionCode() == kMsvcCppExceptionCode
+                  ? EXCEPTION_CONTINUE_SEARCH
+                  : EXCEPTION_EXECUTE_HANDLER) {
+    return kPfErrInternalStructDamaged;
+  }
+#endif
+}
+
+int32_t run_iterate_row_guarded(int32_t y, int32_t left, int32_t right,
+                                int32_t pixel_bytes, bool has_source,
+                                unsigned char* source, int32_t source_rowbytes,
+                                unsigned char* destination,
+                                int32_t destination_rowbytes, void* refcon,
+                                IteratePixelRaw pixel_function) noexcept {
+  try {
+    return run_iterate_row_seh(y, left, right, pixel_bytes, has_source, source,
+                               source_rowbytes, destination,
+                               destination_rowbytes, refcon, pixel_function);
+  } catch (...) {
+    return kPfErrInternalStructDamaged;
+  }
+}
 constexpr int32_t kPixelFormatArgb32 = 1650946657;
 using aexcompat::world_registry::kPixelFormatArgb64;
 using aexcompat::world_registry::kPixelFormatArgb128;
@@ -503,51 +662,222 @@ int32_t iterate_world_typed(void* in_data, int32_t progress_base, int32_t progre
     std::memcpy(&effect_ref, bytes + kInEffectRef, sizeof(effect_ref));
   }
   const int32_t rows = bounds.bottom - bounds.top;
-  for (int32_t y = bounds.top; y < bounds.bottom; ++y) {
-    for (int32_t x = bounds.left; x < bounds.right; ++x) {
-      void* destination_pixel = destination + static_cast<std::size_t>(y) * destination_rowbytes +
-          static_cast<std::size_t>(x) * pixel_bytes;
-      // With no source world the SDK aliases the input pixel to the destination
-      // pixel (in-place destination-only walk), so C/C++ effects that read `in`
-      // still get a valid pixel instead of dereferencing null.
-      void* source_pixel = has_source
-          ? source + static_cast<std::size_t>(y) * source_rowbytes +
-                static_cast<std::size_t>(x) * pixel_bytes
-          : destination_pixel;
-      const int32_t error = pixel_function(refcon, x, y, source_pixel, destination_pixel);
-      if (error != 0)
-        return finish_callback(Callback::Iterate, error, Reason::PixelCallback);
+  const int32_t cols = bounds.right - bounds.left;
+  const bool reverse_progress = progress_final < progress_base;
+  const int64_t progress_span = reverse_progress
+      ? static_cast<int64_t>(progress_base) - progress_final
+      : static_cast<int64_t>(progress_final) - progress_base;
+  const int32_t parent_nesting_depth = g_iterate_nesting_depth;
+  const uint32_t worker_count =
+      (parent_nesting_depth == 0 &&
+       progress_span <= std::numeric_limits<int32_t>::max() &&
+       iterate_buffers_safe_for_parallel(has_source, source, source_rowbytes,
+                                         destination, destination_rowbytes,
+                                         pixel_bytes, bounds))
+          ? compute_iterate_worker_count(rows, cols)
+          : 1U;
+
+  IterateNestingGuard caller_nesting(parent_nesting_depth + 1);
+
+  if (worker_count <= 1U) {
+    for (int32_t y = bounds.top; y < bounds.bottom; ++y) {
+      for (int32_t x = bounds.left; x < bounds.right; ++x) {
+        void* destination_pixel = destination + static_cast<std::size_t>(y) * destination_rowbytes +
+            static_cast<std::size_t>(x) * pixel_bytes;
+        // With no source world the SDK aliases the input pixel to the destination
+        // pixel (in-place destination-only walk), so C/C++ effects that read `in`
+        // still get a valid pixel instead of dereferencing null.
+        void* source_pixel = has_source
+            ? source + static_cast<std::size_t>(y) * source_rowbytes +
+                  static_cast<std::size_t>(x) * pixel_bytes
+            : destination_pixel;
+        const int32_t error = pixel_function(refcon, x, y, source_pixel, destination_pixel);
+        if (error != 0)
+          return finish_callback(Callback::Iterate, error, Reason::PixelCallback);
+      }
+      const int32_t completed_rows = y - bounds.top + 1;
+      if (progress_span > std::numeric_limits<int32_t>::max())
+        return finish_callback(Callback::Iterate, kPfErrBadCallbackParam,
+                               Reason::InvalidArguments);
+      const int32_t current = static_cast<int32_t>(reverse_progress
+          ? progress_span * completed_rows / rows
+          : static_cast<int64_t>(progress_base) + progress_span * completed_rows / rows);
+      const int32_t callback_total = reverse_progress
+          ? static_cast<int32_t>(progress_span)
+          : progress_final;
+      // progress_base == progress_final == 0 is the SDK's "no progress
+      // contribution" idiom (Bevel_Edges and Drop_Shadow iterate that way), and
+      // the callback here is the host's own report_progress read back out of
+      // in_data. Synthesizing a (0, 0) report would trip that callback's own
+      // total<=0 validation and fail the whole iterate with 4 (issue #1054), so
+      // only report when there is a progress range to report. A plug-in calling
+      // the callback directly still gets the full fail-closed validation.
+      if (progress_callback && callback_total > 0) {
+        const int32_t error = progress_callback(effect_ref, current, callback_total);
+        if (error != 0)
+          return finish_callback(Callback::Iterate, error, Reason::ProgressCallback);
+      }
+      if (completed_rows < rows && abort_callback) {
+        const int32_t error = abort_callback(effect_ref);
+        if (error != 0)
+          return finish_callback(Callback::Iterate, error, Reason::AbortCallback);
+      }
     }
-    const int32_t completed_rows = y - bounds.top + 1;
-    const bool reverse_progress = progress_final < progress_base;
-    const int64_t progress_span = reverse_progress
-        ? static_cast<int64_t>(progress_base) - progress_final
-        : static_cast<int64_t>(progress_final) - progress_base;
-    if (progress_span > std::numeric_limits<int32_t>::max())
-      return finish_callback(Callback::Iterate, kPfErrBadCallbackParam,
-                             Reason::InvalidArguments);
-    const int32_t current = static_cast<int32_t>(reverse_progress
-        ? progress_span * completed_rows / rows
-        : static_cast<int64_t>(progress_base) + progress_span * completed_rows / rows);
-    const int32_t callback_total = reverse_progress
-        ? static_cast<int32_t>(progress_span)
-        : progress_final;
-    // progress_base == progress_final == 0 is the SDK's "no progress
-    // contribution" idiom (Bevel_Edges and Drop_Shadow iterate that way), and
-    // the callback here is the host's own report_progress read back out of
-    // in_data. Synthesizing a (0, 0) report would trip that callback's own
-    // total<=0 validation and fail the whole iterate with 4 (issue #1054), so
-    // only report when there is a progress range to report. A plug-in calling
-    // the callback directly still gets the full fail-closed validation.
-    if (progress_callback && callback_total > 0) {
-      const int32_t error = progress_callback(effect_ref, current, callback_total);
-      if (error != 0)
-        return finish_callback(Callback::Iterate, error, Reason::ProgressCallback);
+    return finish_callback(Callback::Iterate, 0);
+  }
+
+  const int32_t callback_total = reverse_progress
+      ? static_cast<int32_t>(progress_span)
+      : progress_final;
+  const auto compute_progress_current =
+      [reverse_progress, progress_base, progress_span, rows](int32_t done) {
+        return static_cast<int32_t>(reverse_progress
+            ? progress_span * done / rows
+            : static_cast<int64_t>(progress_base) + progress_span * done / rows);
+      };
+  const int32_t chunk_rows =
+      std::clamp<int32_t>(rows / static_cast<int32_t>(worker_count * 4U), 1, 16);
+
+  std::atomic<int64_t> next_row{bounds.top};
+  std::atomic<int32_t> completed_rows{0};
+  std::atomic<bool> stop_requested{false};
+  std::atomic<bool> has_pixel_error{false};
+  std::atomic<int32_t> first_pixel_error{0};
+  const int64_t bottom_row = static_cast<int64_t>(bounds.bottom);
+  const int64_t chunk_rows_i64 = static_cast<int64_t>(chunk_rows);
+
+  const auto record_pixel_error = [&](int32_t err) noexcept {
+    bool expected = false;
+    if (has_pixel_error.compare_exchange_strong(expected, true,
+                                                std::memory_order_acq_rel)) {
+      first_pixel_error.store(err, std::memory_order_release);
     }
-    if (completed_rows < rows && abort_callback) {
-      const int32_t error = abort_callback(effect_ref);
-      if (error != 0)
-        return finish_callback(Callback::Iterate, error, Reason::AbortCallback);
+    stop_requested.store(true, std::memory_order_release);
+  };
+
+#ifdef _WIN32
+  const auto* const parent_string_table =
+      aexcompat::worker_runtime::active_plugin::string_table;
+  const HMODULE parent_effect_module =
+      aexcompat::worker_runtime::active_plugin::effect_module;
+#endif
+
+  WorkerThreadGroup workers{stop_requested};
+  bool can_spawn_workers = true;
+  try {
+    workers.threads.reserve(worker_count - 1U);
+  } catch (...) {
+    can_spawn_workers = false;
+  }
+  for (uint32_t worker_index = 1U;
+       can_spawn_workers && worker_index < worker_count; ++worker_index) {
+    try {
+      if (g_iterate_test_fail_spawn_after >= 0 &&
+          static_cast<int32_t>(workers.threads.size()) >=
+              g_iterate_test_fail_spawn_after) {
+        throw std::system_error(
+            std::make_error_code(std::errc::resource_unavailable_try_again),
+            "simulated worker thread creation failure");
+      }
+      workers.threads.emplace_back([&]() noexcept {
+        IterateNestingGuard worker_nesting(parent_nesting_depth + 1);
+#ifdef _WIN32
+        aexcompat::worker_runtime::active_plugin::Scope plugin_scope(
+            parent_string_table, parent_effect_module);
+#endif
+        while (!stop_requested.load(std::memory_order_acquire)) {
+          const int64_t row_start =
+              next_row.fetch_add(chunk_rows_i64, std::memory_order_relaxed);
+          if (row_start >= bottom_row) break;
+          const int64_t row_end = std::min(row_start + chunk_rows_i64, bottom_row);
+          for (int64_t y = row_start; y < row_end; ++y) {
+            if (stop_requested.load(std::memory_order_acquire)) return;
+            const int32_t error = run_iterate_row_guarded(
+                static_cast<int32_t>(y), bounds.left, bounds.right, pixel_bytes,
+                has_source, source, source_rowbytes, destination,
+                destination_rowbytes, refcon, pixel_function);
+            if (error != 0) {
+              record_pixel_error(error);
+              return;
+            }
+            completed_rows.fetch_add(1, std::memory_order_release);
+          }
+        }
+      });
+    } catch (...) {
+      // Bound worker creation failures cleanly: any threads already spawned
+      // continue processing chunks and the calling thread finishes the rest.
+      break;
+    }
+  }
+
+  int32_t last_reported_rows = 0;
+  int32_t progress_error = 0;
+  int32_t abort_error = 0;
+
+  while (!stop_requested.load(std::memory_order_acquire)) {
+    const int64_t row_start =
+        next_row.fetch_add(chunk_rows_i64, std::memory_order_relaxed);
+    if (row_start >= bottom_row) break;
+    const int64_t row_end = std::min(row_start + chunk_rows_i64, bottom_row);
+    for (int64_t y = row_start; y < row_end; ++y) {
+      if (stop_requested.load(std::memory_order_acquire)) break;
+      const int32_t error = run_iterate_row_guarded(
+          static_cast<int32_t>(y), bounds.left, bounds.right, pixel_bytes,
+          has_source, source, source_rowbytes, destination,
+          destination_rowbytes, refcon, pixel_function);
+      if (error != 0) {
+        record_pixel_error(error);
+        break;
+      }
+      const int32_t done =
+          completed_rows.fetch_add(1, std::memory_order_acq_rel) + 1;
+      if (stop_requested.load(std::memory_order_acquire)) break;
+      if (progress_callback && callback_total > 0) {
+        const int32_t report_rows = std::min(done, rows - 1);
+        if (report_rows > last_reported_rows) {
+          last_reported_rows = report_rows;
+          const int32_t err = progress_callback(
+              effect_ref, compute_progress_current(report_rows), callback_total);
+          if (err != 0) {
+            progress_error = err;
+            stop_requested.store(true, std::memory_order_release);
+            break;
+          }
+        }
+      }
+      if (done < rows && abort_callback) {
+        const int32_t err = abort_callback(effect_ref);
+        if (err != 0) {
+          abort_error = err;
+          stop_requested.store(true, std::memory_order_release);
+          break;
+        }
+      }
+    }
+  }
+
+  // Guarantee no worker thread is still executing the callback when returning.
+  workers.join_all();
+
+  if (has_pixel_error.load(std::memory_order_acquire)) {
+    return finish_callback(Callback::Iterate,
+                           first_pixel_error.load(std::memory_order_acquire),
+                           Reason::PixelCallback);
+  }
+  if (progress_error != 0) {
+    return finish_callback(Callback::Iterate, progress_error,
+                           Reason::ProgressCallback);
+  }
+  if (abort_error != 0) {
+    return finish_callback(Callback::Iterate, abort_error,
+                           Reason::AbortCallback);
+  }
+  if (progress_callback && callback_total > 0 && last_reported_rows < rows) {
+    const int32_t err = progress_callback(
+        effect_ref, compute_progress_current(rows), callback_total);
+    if (err != 0) {
+      return finish_callback(Callback::Iterate, err, Reason::ProgressCallback);
     }
   }
   return finish_callback(Callback::Iterate, 0);
@@ -1005,6 +1335,521 @@ bool verify_iterate_suites() {
                                                           42, 0, 0, 0, 42, 0, 0, 0}})
       return false;
   }
+
+  // Parallel typed PF_Iterate behavioral verification (issue #1747):
+  // 1. All depths (8/16/32-bit) with rowbytes padding & clipped area, each
+  //    pixel visited exactly once, padding/outside untouched, monotonic
+  //    progress on calling thread only.
+  struct ParallelProgressState {
+    std::thread::id caller_tid{};
+    bool wrong_thread{};
+    bool non_monotonic{};
+    int32_t last_progress{-1};
+    int32_t last_total{};
+    int32_t abort_on_call{};
+    int32_t abort_calls{};
+    int32_t progress_error_on_call{};
+    int32_t progress_calls{};
+    std::atomic<bool> stop_helpers{false};
+  };
+  static ParallelProgressState* g_parallel_progress_state{};
+  const auto parallel_test_progress = [](void*, int32_t current,
+                                         int32_t total) -> int32_t {
+    auto& st = *g_parallel_progress_state;
+    if (std::this_thread::get_id() != st.caller_tid) st.wrong_thread = true;
+    ++st.progress_calls;
+    if (st.last_progress > current) st.non_monotonic = true;
+    st.last_progress = current;
+    st.last_total = total;
+    if (st.progress_error_on_call > 0 &&
+        st.progress_calls == st.progress_error_on_call) {
+      st.stop_helpers.store(true, std::memory_order_release);
+      return 91;
+    }
+    return 0;
+  };
+  const auto parallel_test_abort = [](void*) -> int32_t {
+    auto& st = *g_parallel_progress_state;
+    if (std::this_thread::get_id() != st.caller_tid) st.wrong_thread = true;
+    ++st.abort_calls;
+    if (st.abort_on_call > 0 && st.abort_calls == st.abort_on_call) {
+      st.stop_helpers.store(true, std::memory_order_release);
+      return 1;
+    }
+    return 0;
+  };
+  alignas(8) std::array<std::byte, kInSize> parallel_input{};
+  write(parallel_input, 24, static_cast<IterateAbortCallback>(parallel_test_abort));
+  write(parallel_input, 32, static_cast<IterateProgressCallback>(parallel_test_progress));
+  write<void*>(parallel_input, kInEffectRef, g_pf_host.effect_ref);
+
+  for (const int32_t pixel_bytes : {4, 8, 16}) {
+    constexpr int32_t kWidth = 80;
+    constexpr int32_t kHeight = 72;
+    constexpr int32_t kPadBytes = 32;
+    const int32_t rowbytes = kWidth * pixel_bytes + kPadBytes;
+    std::vector<unsigned char> src_buf(static_cast<std::size_t>(rowbytes) * kHeight, 0x3C);
+    std::vector<unsigned char> dst_buf(static_cast<std::size_t>(rowbytes) * kHeight, 0xA5);
+    for (int32_t y = 0; y < kHeight; ++y) {
+      for (int32_t x = 0; x < kWidth; ++x) {
+        const std::size_t off =
+            static_cast<std::size_t>(y) * rowbytes + static_cast<std::size_t>(x) * pixel_bytes;
+        src_buf[off] = static_cast<unsigned char>((x * 7 + y * 13) & 0xFF);
+        src_buf[off + pixel_bytes - 1] = static_cast<unsigned char>((x ^ y) & 0xFF);
+      }
+    }
+    LocalEffectWorld src_w{}, dst_w{};
+    src_w.data = src_buf.data();
+    src_w.rowbytes = rowbytes;
+    src_w.width = kWidth;
+    src_w.height = kHeight;
+    src_w.world_flags = pixel_bytes == 4 ? 0 : 1;
+    dst_w = src_w;
+    dst_w.data = dst_buf.data();
+
+    struct DepthVisitState {
+      int32_t pixel_bytes{};
+      int32_t width{};
+      std::vector<std::atomic<int32_t>> visits;
+      std::atomic<int32_t> active{0};
+      explicit DepthVisitState(int32_t pb, int32_t w, int32_t h)
+          : pixel_bytes(pb), width(w), visits(static_cast<std::size_t>(w) * h) {
+        for (auto& v : visits) v.store(0, std::memory_order_relaxed);
+      }
+    } depth_state{pixel_bytes, kWidth, kHeight};
+
+    const auto depth_cb = [](void* opaque, int32_t x, int32_t y, void* in_px,
+                             void* out_px) -> int32_t {
+      auto& st = *static_cast<DepthVisitState*>(opaque);
+      st.active.fetch_add(1, std::memory_order_acq_rel);
+      const std::size_t idx =
+          static_cast<std::size_t>(y) * st.width + static_cast<std::size_t>(x);
+      st.visits[idx].fetch_add(1, std::memory_order_relaxed);
+      const auto* in_bytes = static_cast<const unsigned char*>(in_px);
+      auto* out_bytes = static_cast<unsigned char*>(out_px);
+      for (int32_t b = 0; b < st.pixel_bytes; ++b) {
+        out_bytes[b] = static_cast<unsigned char>(in_bytes[b] ^ 0x5A);
+      }
+      st.active.fetch_sub(1, std::memory_order_acq_rel);
+      return 0;
+    };
+
+    ParallelProgressState pstate{};
+    pstate.caller_tid = std::this_thread::get_id();
+    g_parallel_progress_state = &pstate;
+    const LegacyRect clipped_area{-4, -2, 76, 70};
+    if (iterate_world_typed(parallel_input.data(), 10, 80, pixel_bytes,
+                            &src_w, &clipped_area, &depth_state, depth_cb,
+                            &dst_w) != 0)
+      return false;
+    if (depth_state.active.load(std::memory_order_acquire) != 0 ||
+        pstate.wrong_thread || pstate.non_monotonic ||
+        pstate.last_progress != 80 || pstate.last_total != 80)
+      return false;
+
+    for (int32_t y = 0; y < kHeight; ++y) {
+      for (int32_t x = 0; x < kWidth; ++x) {
+        const std::size_t idx =
+            static_cast<std::size_t>(y) * kWidth + static_cast<std::size_t>(x);
+        const std::size_t off =
+            static_cast<std::size_t>(y) * rowbytes + static_cast<std::size_t>(x) * pixel_bytes;
+        const bool inside = (x < 76 && y < 70);
+        if (depth_state.visits[idx].load(std::memory_order_relaxed) != (inside ? 1 : 0))
+          return false;
+        if (inside) {
+          if (dst_buf[off] != static_cast<unsigned char>(src_buf[off] ^ 0x5A) ||
+              dst_buf[off + pixel_bytes - 1] !=
+                  static_cast<unsigned char>(src_buf[off + pixel_bytes - 1] ^ 0x5A))
+            return false;
+        } else {
+          for (int32_t b = 0; b < pixel_bytes; ++b) {
+            if (dst_buf[off + b] != 0xA5) return false;
+          }
+        }
+      }
+      const std::size_t pad_off =
+          static_cast<std::size_t>(y) * rowbytes + static_cast<std::size_t>(kWidth) * pixel_bytes;
+      for (int32_t p = 0; p < kPadBytes; ++p) {
+        if (dst_buf[pad_off + p] != 0xA5) return false;
+      }
+    }
+  }
+
+  // 2. Real parallelism check when >= 2 hardware threads are available.
+  if (std::thread::hardware_concurrency() >= 2U) {
+    constexpr int32_t kDim = 64;
+    std::vector<unsigned char> buf(static_cast<std::size_t>(kDim) * kDim * 4, 1);
+    LocalEffectWorld world{};
+    world.data = buf.data();
+    world.rowbytes = kDim * 4;
+    world.width = kDim;
+    world.height = kDim;
+    struct ParallelProofState {
+      std::thread::id caller_tid{};
+      std::atomic<int32_t> active{0};
+      std::atomic<int32_t> max_active{0};
+      std::atomic<bool> saw_helper_thread{false};
+    } proof{};
+    proof.caller_tid = std::this_thread::get_id();
+    const auto proof_cb = [](void* opaque, int32_t x, int32_t, void*, void*) -> int32_t {
+      auto& st = *static_cast<ParallelProofState*>(opaque);
+      const int32_t now = st.active.fetch_add(1, std::memory_order_acq_rel) + 1;
+      int32_t prev_max = st.max_active.load(std::memory_order_relaxed);
+      while (now > prev_max &&
+             !st.max_active.compare_exchange_weak(prev_max, now,
+                                                  std::memory_order_relaxed)) {}
+      if (std::this_thread::get_id() != st.caller_tid) {
+        st.saw_helper_thread.store(true, std::memory_order_release);
+      }
+      if (x == 0 &&
+          (!st.saw_helper_thread.load(std::memory_order_acquire) ||
+           st.max_active.load(std::memory_order_acquire) < 2)) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (std::chrono::steady_clock::now() < deadline &&
+               (!st.saw_helper_thread.load(std::memory_order_acquire) ||
+                st.max_active.load(std::memory_order_acquire) < 2)) {
+          std::this_thread::yield();
+        }
+      }
+      st.active.fetch_sub(1, std::memory_order_acq_rel);
+      return 0;
+    };
+    if (iterate_world_typed(nullptr, 0, 0, 4, nullptr, nullptr, &proof,
+                            proof_cb, &world) != 0 ||
+        proof.active.load(std::memory_order_acquire) != 0 ||
+        !proof.saw_helper_thread.load(std::memory_order_acquire) ||
+        proof.max_active.load(std::memory_order_acquire) < 2)
+      return false;
+  }
+
+  // 3. Serial fallback checks: small region, overlapping buffers, nested call.
+  {
+    // Small region (< 4096 pixels) stays on calling thread.
+    std::vector<unsigned char> small_buf(16 * 16 * 4, 0);
+    LocalEffectWorld small_w{};
+    small_w.data = small_buf.data();
+    small_w.rowbytes = 16 * 4;
+    small_w.width = 16;
+    small_w.height = 16;
+    struct ThreadCheckState {
+      std::thread::id expected_tid{};
+      std::atomic<bool> saw_other_thread{false};
+      std::atomic<int32_t> calls{0};
+    } small_st{};
+    small_st.expected_tid = std::this_thread::get_id();
+    const auto tid_cb = [](void* opaque, int32_t, int32_t, void*, void*) -> int32_t {
+      auto& st = *static_cast<ThreadCheckState*>(opaque);
+      if (std::this_thread::get_id() != st.expected_tid)
+        st.saw_other_thread.store(true, std::memory_order_release);
+      st.calls.fetch_add(1, std::memory_order_relaxed);
+      return 0;
+    };
+    if (iterate_world_typed(nullptr, 0, 0, 4, nullptr, nullptr, &small_st,
+                            tid_cb, &small_w) != 0 ||
+        small_st.saw_other_thread.load(std::memory_order_acquire) ||
+        small_st.calls.load(std::memory_order_relaxed) != 256)
+      return false;
+
+    // Overlapping non-identical source/destination buffers fall back to serial.
+    std::vector<unsigned char> overlap_buf((64 * 64 + 1) * 4, 0);
+    LocalEffectWorld ov_src{}, ov_dst{};
+    ov_src.data = overlap_buf.data();
+    ov_src.rowbytes = 64 * 4;
+    ov_src.width = 64;
+    ov_src.height = 64;
+    ov_dst = ov_src;
+    ov_dst.data = overlap_buf.data() + 4;
+    ThreadCheckState ov_st{};
+    ov_st.expected_tid = std::this_thread::get_id();
+    if (iterate_world_typed(nullptr, 0, 0, 4, &ov_src, nullptr, &ov_st,
+                            tid_cb, &ov_dst) != 0 ||
+        ov_st.saw_other_thread.load(std::memory_order_acquire) ||
+        ov_st.calls.load(std::memory_order_relaxed) != 4096)
+      return false;
+
+    // Nested iterate_world_typed inside a parallel callback runs serially
+    // without deadlock.
+    std::vector<unsigned char> outer_buf(64 * 64 * 4, 0);
+    std::vector<unsigned char> inner_buf(64 * 64 * 4, 0);
+    LocalEffectWorld outer_w{}, inner_w{};
+    outer_w.data = outer_buf.data();
+    outer_w.rowbytes = 64 * 4;
+    outer_w.width = 64;
+    outer_w.height = 64;
+    inner_w = outer_w;
+    inner_w.data = inner_buf.data();
+    struct NestedState {
+      LocalEffectWorld* inner_world{};
+      std::atomic<bool> invoked{false};
+      std::atomic<bool> inner_ok{false};
+      std::atomic<int32_t> active{0};
+    } nested_st{};
+    nested_st.inner_world = &inner_w;
+    const auto nested_outer_cb = [](void* opaque, int32_t, int32_t, void*,
+                                    void*) -> int32_t {
+      auto& st = *static_cast<NestedState*>(opaque);
+      st.active.fetch_add(1, std::memory_order_acq_rel);
+      bool expected = false;
+      if (st.invoked.compare_exchange_strong(expected, true,
+                                             std::memory_order_acq_rel)) {
+        ThreadCheckState inner_check{};
+        inner_check.expected_tid = std::this_thread::get_id();
+        const auto inner_cb = [](void* inner_opaque, int32_t, int32_t, void*,
+                                 void*) -> int32_t {
+          auto& check = *static_cast<ThreadCheckState*>(inner_opaque);
+          if (std::this_thread::get_id() != check.expected_tid)
+            check.saw_other_thread.store(true, std::memory_order_release);
+          check.calls.fetch_add(1, std::memory_order_relaxed);
+          return 0;
+        };
+        const int32_t inner_rc = iterate_world_typed(
+            nullptr, 0, 0, 4, nullptr, nullptr, &inner_check, inner_cb,
+            st.inner_world);
+        if (inner_rc == 0 &&
+            !inner_check.saw_other_thread.load(std::memory_order_acquire) &&
+            inner_check.calls.load(std::memory_order_relaxed) == 4096) {
+          st.inner_ok.store(true, std::memory_order_release);
+        }
+      }
+      st.active.fetch_sub(1, std::memory_order_acq_rel);
+      return 0;
+    };
+    if (iterate_world_typed(nullptr, 0, 0, 4, nullptr, nullptr, &nested_st,
+                            nested_outer_cb, &outer_w) != 0 ||
+        nested_st.active.load(std::memory_order_acquire) != 0 ||
+        !nested_st.inner_ok.load(std::memory_order_acquire))
+      return false;
+  }
+
+  // 4. Error, abort, progress-error, and join-before-return.
+  {
+    std::vector<unsigned char> buf(64 * 128 * 4, 0);
+    LocalEffectWorld w{};
+    w.data = buf.data();
+    w.rowbytes = 64 * 4;
+    w.width = 64;
+    w.height = 128;
+    struct FailState {
+      std::atomic<int32_t> active{0};
+      int32_t fail_row{-1};
+    } fstate{};
+    fstate.fail_row = 20;
+    const auto fail_cb = [](void* opaque, int32_t x, int32_t y, void*,
+                            void*) -> int32_t {
+      auto& st = *static_cast<FailState*>(opaque);
+      st.active.fetch_add(1, std::memory_order_acq_rel);
+      const int32_t rc = (y == st.fail_row && x == 0) ? 77 : 0;
+      st.active.fetch_sub(1, std::memory_order_acq_rel);
+      return rc;
+    };
+    if (iterate_world_typed(nullptr, 0, 0, 4, nullptr, nullptr, &fstate,
+                            fail_cb, &w) != 77 ||
+        fstate.active.load(std::memory_order_acquire) != 0)
+      return false;
+
+    // Abort callback cancellation: hold helper threads on stop_helpers while
+    // the calling thread completes a row immediately, guaranteeing done < rows
+    // when abort_callback runs regardless of core count or scheduler load.
+    fstate.fail_row = -1;
+    ParallelProgressState abort_st{};
+    abort_st.caller_tid = std::this_thread::get_id();
+    abort_st.abort_on_call = 1;
+    g_parallel_progress_state = &abort_st;
+    const auto deterministic_abort_cb = [](void* opaque, int32_t x, int32_t,
+                                           void*, void*) -> int32_t {
+      auto& st = *static_cast<FailState*>(opaque);
+      st.active.fetch_add(1, std::memory_order_acq_rel);
+      auto* pstate = g_parallel_progress_state;
+      if (x == 0 && pstate &&
+          std::this_thread::get_id() != pstate->caller_tid) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+        while (!pstate->stop_helpers.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < deadline) {
+          std::this_thread::yield();
+        }
+      }
+      st.active.fetch_sub(1, std::memory_order_acq_rel);
+      return 0;
+    };
+    if (iterate_world_typed(parallel_input.data(), 0, 128, 4, nullptr, nullptr,
+                            &fstate, deterministic_abort_cb, &w) != 1 ||
+        abort_st.wrong_thread ||
+        fstate.active.load(std::memory_order_acquire) != 0)
+      return false;
+
+    // Progress callback error.
+    ParallelProgressState prog_err_st{};
+    prog_err_st.caller_tid = std::this_thread::get_id();
+    prog_err_st.progress_error_on_call = 1;
+    g_parallel_progress_state = &prog_err_st;
+    if (iterate_world_typed(parallel_input.data(), 0, 128, 4, nullptr, nullptr,
+                            &fstate, deterministic_abort_cb, &w) != 91 ||
+        prog_err_st.wrong_thread ||
+        fstate.active.load(std::memory_order_acquire) != 0)
+      return false;
+  }
+
+  // 5. Thread-creation failure fallback (both 0 spawned and partial pool).
+  {
+    struct SpawnHookReset {
+      ~SpawnHookReset() noexcept { g_iterate_test_fail_spawn_after = -1; }
+    } reset_hook;
+    std::vector<unsigned char> buf(64 * 64 * 4, 0);
+    LocalEffectWorld w{};
+    w.data = buf.data();
+    w.rowbytes = 64 * 4;
+    w.width = 64;
+    w.height = 64;
+    for (const int32_t fail_after : {0, 1}) {
+      g_iterate_test_fail_spawn_after = fail_after;
+      std::atomic<int32_t> visits{0};
+      std::atomic<int32_t> active{0};
+      struct CountState {
+        std::atomic<int32_t>* visits{};
+        std::atomic<int32_t>* active{};
+      } cst{&visits, &active};
+      const auto count_cb = [](void* opaque, int32_t, int32_t, void*,
+                               void*) -> int32_t {
+        auto& st = *static_cast<CountState*>(opaque);
+        st.active->fetch_add(1, std::memory_order_acq_rel);
+        st.visits->fetch_add(1, std::memory_order_relaxed);
+        st.active->fetch_sub(1, std::memory_order_acq_rel);
+        return 0;
+      };
+      if (iterate_world_typed(nullptr, 0, 0, 4, nullptr, nullptr, &cst,
+                              count_cb, &w) != 0 ||
+          visits.load(std::memory_order_relaxed) != 4096 ||
+          active.load(std::memory_order_acquire) != 0)
+        return false;
+    }
+  }
+
+  // 6. C++ exception and (on Windows) SEH exception raised inside a parallel
+  //    pixel callback are safely caught, all workers join before return, and
+  //    iterate returns an error. Guard the parallel iterate_world_typed path
+  //    on hardware_concurrency() >= 2U (since 1-vCPU hosts take the unguarded
+  //    serial path), while always verifying run_iterate_row_guarded directly.
+  {
+    std::vector<unsigned char> buf(64 * 128 * 4, 0);
+    LocalEffectWorld w{};
+    w.data = buf.data();
+    w.rowbytes = 64 * 4;
+    w.width = 64;
+    w.height = 128;
+    std::atomic<int32_t> active{0};
+    const auto cpp_throw_cb = [](void* opaque, int32_t x, int32_t y, void*,
+                                 void*) -> int32_t {
+      auto& act = *static_cast<std::atomic<int32_t>*>(opaque);
+      act.fetch_add(1, std::memory_order_acq_rel);
+      if (y == 24 && x == 0) {
+        act.fetch_sub(1, std::memory_order_acq_rel);
+        throw std::runtime_error("simulated callback C++ exception");
+      }
+      act.fetch_sub(1, std::memory_order_acq_rel);
+      return 0;
+    };
+    if (run_iterate_row_guarded(24, 0, 64, 4, false, nullptr, 0, buf.data(),
+                                64 * 4, &active, cpp_throw_cb) !=
+            kPfErrInternalStructDamaged ||
+        active.load(std::memory_order_acquire) != 0)
+      return false;
+    if (std::thread::hardware_concurrency() >= 2U) {
+      if (iterate_world_typed(nullptr, 0, 0, 4, nullptr, nullptr, &active,
+                              cpp_throw_cb, &w) != kPfErrInternalStructDamaged ||
+          active.load(std::memory_order_acquire) != 0)
+        return false;
+    }
+  }
+#ifdef _WIN32
+  {
+    std::vector<unsigned char> buf(64 * 128 * 4, 0);
+    LocalEffectWorld w{};
+    w.data = buf.data();
+    w.rowbytes = 64 * 4;
+    w.width = 64;
+    w.height = 128;
+    std::atomic<int32_t> active{0};
+    const auto seh_cb = [](void* opaque, int32_t x, int32_t y, void*,
+                           void*) -> int32_t {
+      auto& act = *static_cast<std::atomic<int32_t>*>(opaque);
+      act.fetch_add(1, std::memory_order_acq_rel);
+      if (y == 32 && x == 0) {
+        act.fetch_sub(1, std::memory_order_acq_rel);
+        RaiseException(0xE0001747U, 0, 0, nullptr);
+      }
+      act.fetch_sub(1, std::memory_order_acq_rel);
+      return 0;
+    };
+    if (run_iterate_row_guarded(32, 0, 64, 4, false, nullptr, 0, buf.data(),
+                                64 * 4, &active, seh_cb) !=
+            kPfErrInternalStructDamaged ||
+        active.load(std::memory_order_acquire) != 0)
+      return false;
+    if (std::thread::hardware_concurrency() >= 2U) {
+      if (iterate_world_typed(nullptr, 0, 0, 4, nullptr, nullptr, &active,
+                              seh_cb, &w) != kPfErrInternalStructDamaged ||
+          active.load(std::memory_order_acquire) != 0)
+        return false;
+    }
+  }
+#endif
+
+  // 7. Cross-thread registered world resolution and foreign world rejection
+  //    inside parallel pixel callbacks.
+  {
+    std::vector<unsigned char> buf(64 * 64 * 4, 0);
+    std::vector<unsigned char> reg_buf(4 * 4 * 4, 0x22);
+    std::vector<unsigned char> foreign_buf(4 * 4 * 4, 0x33);
+    LocalEffectWorld w{}, reg_w{}, foreign_w{};
+    w.data = buf.data();
+    w.rowbytes = 64 * 4;
+    w.width = 64;
+    w.height = 64;
+    reg_w.data = reg_buf.data();
+    reg_w.rowbytes = 4 * 4;
+    reg_w.width = 4;
+    reg_w.height = 4;
+    foreign_w.data = foreign_buf.data();
+    foreign_w.rowbytes = 4 * 4;
+    foreign_w.width = 4;
+    foreign_w.height = 4;
+
+    DispatchWorldFormatScope scope;
+    if (!scope.register_world(&reg_w, kPixelFormatArgb32)) return false;
+    struct CrossThreadWorldState {
+      LocalEffectWorld* reg_world{};
+      LocalEffectWorld* foreign_world{};
+      std::atomic<bool> failed{false};
+      std::atomic<int32_t> checked_rows{0};
+    } ct_state{&reg_w, &foreign_w};
+    const auto ct_cb = [](void* opaque, int32_t x, int32_t, void*,
+                          void*) -> int32_t {
+      if (x != 0) return 0;
+      auto& st = *static_cast<CrossThreadWorldState*>(opaque);
+      DispatchWorldFormat resolved{};
+      if (!aexcompat::world_safety::resolve_registered_dispatch_world(
+              st.reg_world, resolved) ||
+          resolved.pixel_format != kPixelFormatArgb32) {
+        st.failed.store(true, std::memory_order_release);
+      }
+      DispatchWorldFormat foreign_resolved{};
+      if (aexcompat::world_safety::resolve_registered_dispatch_world(
+              st.foreign_world, foreign_resolved)) {
+        st.failed.store(true, std::memory_order_release);
+      }
+      st.checked_rows.fetch_add(1, std::memory_order_relaxed);
+      return 0;
+    };
+    if (iterate_world_typed(nullptr, 0, 0, 4, nullptr, nullptr, &ct_state,
+                            ct_cb, &w) != 0 ||
+        ct_state.failed.load(std::memory_order_acquire) ||
+        ct_state.checked_rows.load(std::memory_order_relaxed) != 64)
+      return false;
+  }
+
+  g_parallel_progress_state = nullptr;
   g_iterate_interaction_test = nullptr;
   return true;
 }
