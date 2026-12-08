@@ -88,7 +88,7 @@ harness は worker を一時ディレクトリ (`std::env::temp_dir()`、Windows
 
 | コマンド | stderr |
 |---|---|
-| `--inspect-experimental`、`--render-experimental-session` | `{"classification":"inspection_error","failure_stage":"parameter_inspection","message":"redacted"}` のみ。原因文に `:` `\` `/` のどれかが含まれると全体が伏せられ、ステージングの原因文には必ず `:` が入る (#1964)。`AEXCOMPAT_LOG=debug` でも原因は出ない |
+| `--inspect-experimental`、`--render-experimental-session` | `{"classification":"inspection_error","failure_stage":"parameter_inspection","message":"redacted"}` のみ。メッセージに `:` `\` `/` のどれかが含まれると全体が伏せられ、ステージング失敗のメッセージは `trusted worker staging failed:` で始まるので必ず伏せられる (#1964)。`AEXCOMPAT_LOG=debug` でも原因は出ない |
 | `--render-experimental-session-param` | `trusted worker staging failed: <原因>` の生メッセージ |
 | `--render-experimental` など他の render 系の一部 | `... session open failed: trusted worker staging failed: <原因>` の形で生メッセージ |
 
