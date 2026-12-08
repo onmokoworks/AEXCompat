@@ -1,10 +1,17 @@
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
+
+/// Optional environment variable overriding the parent directory under which
+/// trusted worker content roots are staged. When unset, `std::env::temp_dir()`
+/// is used. When set, the value must name an existing, absolute, non-reparse
+/// directory; invalid values fail closed instead of falling back to `%TEMP%`.
+pub const STAGING_ROOT_ENV: &str = "AEXCOMPAT_WORKER_STAGING_DIR";
 
 const ROOT_PREFIX: &str = "aexcompat-trusted-worker-";
 const WORKER_BASENAME: &str = "trusted-worker.exe";
@@ -47,8 +54,7 @@ impl TrustedWorkerStage {
         auxiliary_assets: &[(PathBuf, PathBuf)],
     ) -> io::Result<Self> {
         validate_exe(source)?;
-        let temp_parent = fs::canonicalize(std::env::temp_dir())?;
-        reject_reparse_path(&temp_parent)?;
+        let temp_parent = resolve_stage_parent()?;
         let assets = inspect_auxiliary_assets(auxiliary_assets)
             .map_err(|error| stage_context("inspect auxiliary assets", error))?;
         let stage_identity = stage_identity(expected_sha256, expected_size, &assets);
@@ -210,6 +216,103 @@ impl Drop for TrustedWorkerStage {
             }
         }
     }
+}
+
+fn resolve_stage_parent() -> io::Result<PathBuf> {
+    let override_dir = std::env::var_os(STAGING_ROOT_ENV);
+    resolve_stage_parent_from_override(override_dir.as_deref())
+}
+
+fn is_reparse_metadata(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        return metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn resolve_stage_parent_from_override(override_dir: Option<&OsStr>) -> io::Result<PathBuf> {
+    let Some(raw) = override_dir else {
+        let temp_parent = fs::canonicalize(std::env::temp_dir())?;
+        reject_reparse_path(&temp_parent)?;
+        return Ok(temp_parent);
+    };
+    if raw.is_empty() || raw.to_str().is_some_and(|value| value.trim().is_empty()) {
+        return Err(invalid("AEXCOMPAT_WORKER_STAGING_DIR must not be empty"));
+    }
+    let candidate = Path::new(raw);
+    if !candidate.is_absolute() {
+        return Err(invalid(
+            "AEXCOMPAT_WORKER_STAGING_DIR must be an absolute path",
+        ));
+    }
+    if candidate
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(invalid(
+            "AEXCOMPAT_WORKER_STAGING_DIR must not contain parent-directory traversal",
+        ));
+    }
+    // Strip trailing separators and `.` segments so Windows `symlink_metadata`
+    // inspects the path itself rather than following a trailing-slash junction.
+    let normalized: PathBuf = candidate.components().collect();
+    let metadata = match fs::symlink_metadata(&normalized) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "AEXCOMPAT_WORKER_STAGING_DIR does not exist",
+            ));
+        }
+        Err(error) => {
+            return Err(stage_context("inspect AEXCOMPAT_WORKER_STAGING_DIR", error));
+        }
+    };
+    if is_reparse_metadata(&metadata) {
+        return Err(invalid(
+            "AEXCOMPAT_WORKER_STAGING_DIR must not be a reparse point",
+        ));
+    }
+    if !metadata.is_dir() {
+        return Err(invalid(
+            "AEXCOMPAT_WORKER_STAGING_DIR must be an existing directory",
+        ));
+    }
+    let canonical = fs::canonicalize(&normalized)
+        .map_err(|error| stage_context("canonicalize AEXCOMPAT_WORKER_STAGING_DIR", error))?;
+    match reject_reparse_path(&canonical) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            return Err(invalid(
+                "AEXCOMPAT_WORKER_STAGING_DIR must not be a reparse point",
+            ));
+        }
+        Err(error) => {
+            return Err(stage_context("inspect AEXCOMPAT_WORKER_STAGING_DIR", error));
+        }
+    }
+    if !canonical.is_dir() {
+        return Err(invalid(
+            "AEXCOMPAT_WORKER_STAGING_DIR must be an existing directory",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let handle = open_root_no_reparse(&canonical)
+            .map_err(|error| stage_context("open AEXCOMPAT_WORKER_STAGING_DIR", error))?;
+        validate_directory_no_reparse(&handle)
+            .map_err(|_| invalid("AEXCOMPAT_WORKER_STAGING_DIR must be a non-reparse directory"))?;
+    }
+    Ok(canonical)
 }
 
 fn validate_exe(path: &Path) -> io::Result<()> {
@@ -768,4 +871,131 @@ fn invalid(message: &'static str) -> io::Error {
 
 fn stage_context(stage: &'static str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{stage}: {error}"))
+}
+
+#[cfg(test)]
+mod staging_root_env_tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "aexcompat-staging-env-test-{label}-{:032x}",
+                rand::random::<u128>()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn unset_staging_root_override_uses_canonical_temp_dir() {
+        let resolved = resolve_stage_parent_from_override(None).unwrap();
+        assert_eq!(resolved, fs::canonicalize(std::env::temp_dir()).unwrap());
+    }
+
+    #[test]
+    fn staging_root_override_rejects_empty_relative_missing_and_file_paths() {
+        let temp = TempDir::new("rejections");
+
+        for empty in ["", "   "] {
+            let err = resolve_stage_parent_from_override(Some(OsStr::new(empty))).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(
+                err.to_string().contains("must not be empty"),
+                "unexpected error: {err}"
+            );
+        }
+
+        let rel_err =
+            resolve_stage_parent_from_override(Some(OsStr::new("relative_stage_dir"))).unwrap_err();
+        assert_eq!(rel_err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            rel_err.to_string().contains("must be an absolute path"),
+            "unexpected error: {rel_err}"
+        );
+
+        let missing = temp.0.join("does-not-exist");
+        let missing_err =
+            resolve_stage_parent_from_override(Some(missing.as_os_str())).unwrap_err();
+        assert_eq!(missing_err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            missing_err.to_string().contains("does not exist"),
+            "unexpected error: {missing_err}"
+        );
+
+        let file_path = temp.0.join("not-a-dir.txt");
+        fs::write(&file_path, b"fixture").unwrap();
+        let file_err = resolve_stage_parent_from_override(Some(file_path.as_os_str())).unwrap_err();
+        assert_eq!(file_err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            file_err
+                .to_string()
+                .contains("must be an existing directory"),
+            "unexpected error: {file_err}"
+        );
+    }
+
+    #[test]
+    fn staging_root_override_accepts_valid_directory_cross_platform() {
+        let temp = TempDir::new("valid-cross-platform");
+        let real_dir = temp.0.join("real-parent");
+        fs::create_dir(&real_dir).unwrap();
+
+        let resolved = resolve_stage_parent_from_override(Some(real_dir.as_os_str())).unwrap();
+        assert_eq!(resolved, fs::canonicalize(&real_dir).unwrap());
+
+        let traversal = real_dir.join("..").join("real-parent");
+        let err = resolve_stage_parent_from_override(Some(traversal.as_os_str())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            err.to_string().contains("parent-directory traversal"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn staging_root_override_accepts_valid_directory_and_rejects_junction() {
+        let temp = TempDir::new("valid-and-junction");
+        let real_dir = temp.0.join("real-parent");
+        fs::create_dir(&real_dir).unwrap();
+
+        let resolved = resolve_stage_parent_from_override(Some(real_dir.as_os_str())).unwrap();
+        assert_eq!(resolved, fs::canonicalize(&real_dir).unwrap());
+
+        let junction = temp.0.join("junction-parent");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&real_dir)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "mklink /J should succeed without elevation"
+        );
+        let trailing_slash_junction = format!(r"{}\", junction.display());
+        let trailing_dot_junction = format!(r"{}\.", junction.display());
+        for candidate in [
+            junction.as_os_str(),
+            OsStr::new(&trailing_slash_junction),
+            OsStr::new(&trailing_dot_junction),
+        ] {
+            let err = resolve_stage_parent_from_override(Some(candidate)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(
+                err.to_string().contains("must not be a reparse point"),
+                "unexpected error for {}: {err}",
+                Path::new(candidate).display()
+            );
+        }
+        let _ = fs::remove_dir(&junction);
+    }
 }
