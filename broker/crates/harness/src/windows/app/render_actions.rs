@@ -240,7 +240,6 @@ impl HarnessApp {
         // A render attempt owns the output state. Once inputs or controls
         // request a new frame, the previous frame is no longer authoritative.
         let preserve_compare = self.viewer_mode == 2 && self.input_preview.is_some();
-        #[cfg(windows)]
         let kept_preview = (!write_output_png).then(|| self.preview.take()).flatten();
         self.clear_render_output();
         self.viewer_mode = if preserve_compare { 2 } else { 1 };
@@ -350,8 +349,6 @@ impl HarnessApp {
         // Smart session: routing them through Classic RENDER can yield a
         // no-op frame that looks successful (#606). The session transport is
         // Windows-only; other targets always render one-shot.
-        #[cfg(not(windows))]
-        let _ = write_output_png;
         #[cfg(windows)]
         if route == GuiRenderRoute::ResidentSession {
             let identity = DispatchIdentity {
@@ -418,6 +415,7 @@ impl HarnessApp {
             self.status = "The session thread had exited; press Render to retry.".into();
             return;
         }
+        self.preview = kept_preview;
         self.status = "Rendering in an isolated worker...".into();
         self.rendering = true;
         self.spawn_native("render_image", move || {

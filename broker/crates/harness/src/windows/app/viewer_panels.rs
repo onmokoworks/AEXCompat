@@ -316,9 +316,15 @@ impl HarnessApp {
                                 .color(self.ui_kit.muted_foreground()),
                         );
                     }
-                    if self.rendering {
-                        ui.spinner();
-                    }
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(18.0, 18.0),
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
+                            if self.rendering {
+                                ui.spinner();
+                            }
+                        },
+                    );
                 });
             });
         });

@@ -312,6 +312,59 @@ impl HarnessApp {
         self.viewer_mode = 0;
     }
 
+    pub(in crate::windows) fn reset_session_and_ui_state(&mut self) {
+        self.close_live_session();
+        self.smart_render = self.smart_render_advertised.unwrap_or(false);
+        self.smart_render_manual_override = false;
+        self.pixel_format = aexcompat_broker::image_render::RenderPixelFormat::Argb8;
+        self.gpu_backend = aexcompat_broker::image_render::RenderGpuBackend::Auto;
+        self.preview_resolution = 0;
+        self.negotiate_output = false;
+        self.frame = 0;
+        self.host_context = None;
+        self.apply_custom_ui_click_to_render = false;
+        self.apply_custom_ui_draw_to_render = false;
+        self.viewer_zoom = 1.0;
+        self.viewer_pan = egui::Vec2::ZERO;
+        self.failure_diagnostics = None;
+        self.render_diagnostics = None;
+        self.matrix_results.clear();
+        self.report.clear();
+        self.custom_ui_surfaces.clear();
+        self.pending_custom_ui_draw = None;
+        self.pending_parameter_slot = None;
+        self.render_after_parameter_change = false;
+        self.pending_live_render = false;
+        self.live_render_due = None;
+        crate::gui_state::reset_all(&mut self.parameters, &self.parameter_defaults);
+        for stage in &mut self.effect_chain {
+            stage.editor.smart_render = stage.editor.smart_render_advertised.unwrap_or(false);
+            stage.editor.smart_render_manual_override = false;
+            stage.editor.host_context = None;
+            stage.editor.apply_custom_ui_click_to_render = false;
+            stage.editor.apply_custom_ui_draw_to_render = false;
+            crate::gui_state::reset_all(
+                &mut stage.editor.parameters,
+                &stage.editor.parameter_defaults,
+            );
+        }
+        self.save_active_effect();
+        self.clear_render_output();
+        self.status = "Session and render settings reset.".into();
+        if self.selection.is_some() && !self.busy {
+            if self.session_approved
+                && !self.selection_stale
+                && (self.smart_render_capability.is_none()
+                    || self.parameter_inspection_state == ParameterInspectionState::Failed)
+            {
+                self.inspect_parameters_async();
+            } else if self.live_render && self.current_image_render_ready() {
+                self.pending_live_render = true;
+                self.live_render_due = Some(Instant::now());
+            }
+        }
+    }
+
     pub(in crate::windows) fn close_selected_aex(&mut self) {
         self.close_live_session();
         self.custom_ui_surfaces.clear();
@@ -467,5 +520,84 @@ impl HarnessApp {
         self.receiver = Some(receiver);
         self.busy = true;
         self.task_kind = TaskKind::Generic;
+    }
+}
+
+#[cfg(test)]
+mod reset_state_tests {
+    use super::HarnessApp;
+    use aexcompat_broker::image_render::{
+        InteractiveParameter, RenderGpuBackend, RenderPixelFormat,
+    };
+    use eframe::egui;
+    use std::path::PathBuf;
+
+    #[test]
+    fn reset_session_and_ui_state_recovers_from_manual_override_and_errors() {
+        let mut app = HarnessApp::new(PathBuf::from("."));
+        app.smart_render_advertised = Some(true);
+        app.smart_render = false;
+        app.smart_render_manual_override = true;
+        app.pixel_format = RenderPixelFormat::Argb32f;
+        app.gpu_backend = RenderGpuBackend::OpenCl;
+        app.preview_resolution = 2;
+        app.negotiate_output = true;
+        app.frame = 42;
+        app.viewer_zoom = 3.0;
+        app.viewer_pan = egui::vec2(12.0, -8.0);
+        app.report = "previous error".into();
+        let default_param = InteractiveParameter {
+            slot: 1,
+            name: "Intensity".into(),
+            kind: "float".into(),
+            minimum: 0.0,
+            maximum: 100.0,
+            value: 25.0,
+            use_declared_default: false,
+            choices: Vec::new(),
+            color: [255, 0, 0, 0],
+            color_float: None,
+            components: [0.0; 3],
+            component_count: 0,
+            layer_path: None,
+            enabled: true,
+            visible: true,
+            supervised: false,
+            debug_summary: None,
+            custom_ui_events: 0,
+            control_size: [0, 0],
+        };
+        let mut edited = default_param.clone();
+        edited.value = 88.0;
+        app.parameter_defaults = vec![default_param.clone()];
+        app.parameters = vec![edited.clone()];
+
+        // Unapproved selection must not bypass approval gate into inspect_parameters_async.
+        app.selection = Some(super::Selection {
+            path: PathBuf::from("test.aex"),
+            size: 16,
+            sha256: "0".repeat(64),
+            modified: None,
+        });
+        app.session_approved = false;
+        app.selection_stale = true;
+
+        app.reset_session_and_ui_state();
+
+        assert!(
+            !app.busy,
+            "unapproved/stale selection must not spawn worker"
+        );
+        assert!(app.smart_render);
+        assert!(!app.smart_render_manual_override);
+        assert_eq!(app.pixel_format, RenderPixelFormat::Argb8);
+        assert_eq!(app.gpu_backend, RenderGpuBackend::Auto);
+        assert_eq!(app.preview_resolution, 0);
+        assert!(!app.negotiate_output);
+        assert_eq!(app.frame, 0);
+        assert_eq!(app.viewer_zoom, 1.0);
+        assert_eq!(app.viewer_pan, egui::Vec2::ZERO);
+        assert!(app.report.is_empty());
+        assert_eq!(app.parameters[0].value, 25.0);
     }
 }

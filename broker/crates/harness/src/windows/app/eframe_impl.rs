@@ -106,6 +106,17 @@ impl HarnessApp {
                             self.live_render_due = None;
                         }
                     }
+                    if self
+                        .ui_kit
+                        .compact_button(
+                            ui,
+                            self.ui_kit.text("Reset All", "全リセット"),
+                            !self.busy && (aex_ready || image_ready),
+                        )
+                        .clicked()
+                    {
+                        self.reset_session_and_ui_state();
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self
