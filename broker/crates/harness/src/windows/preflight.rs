@@ -678,13 +678,54 @@ pub(super) fn aggregate_missing_suites(repository: &Path) -> MissingSuiteAggrega
     aggregate
 }
 
-pub(super) fn bounded_summary(value: &str) -> String {
-    if value.contains(['\\', '/', ':']) {
-        return "redacted".into();
+fn contains_path_like_pattern(value: &str) -> bool {
+    if value.contains(['\\', '/']) {
+        return true;
     }
-    let mut output = value
+    let bytes = value.as_bytes();
+    for (index, &byte) in bytes.iter().enumerate() {
+        if byte != b':' {
+            continue;
+        }
+        // Reject standalone single-letter Windows drive prefixes (`C:foo`, `C:`).
+        let preceded_by_drive_letter = index >= 1
+            && bytes[index - 1].is_ascii_alphabetic()
+            && (index == 1
+                || !(bytes[index - 2].is_ascii_alphanumeric() || bytes[index - 2] == b'_'));
+        if preceded_by_drive_letter {
+            return true;
+        }
+        // Allow `:` as a prose/stage separator (`": "`, trailing `":"`) or
+        // immediately before a signed/unsigned numeric code (`"frame_error:14"`,
+        // `"frame_error:-5"`). Reject other glued `:` tokens such as NTFS ADS
+        // (`"file.aex:Zone.Identifier"`) or opaque URIs (`"file:secret.aex"`).
+        let rest = &bytes[index + 1..];
+        if rest.is_empty() || rest[0] == b' ' {
+            continue;
+        }
+        let token_end = rest
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || matches!(b, b',' | b';' | b')' | b']' | b'}'))
+            .unwrap_or(rest.len());
+        let token = &rest[..token_end];
+        let digits = token.strip_prefix(b"-").unwrap_or(token);
+        if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn bounded_summary(value: &str) -> String {
+    let cleaned: String = value
         .chars()
         .filter(|character| !character.is_control())
+        .collect();
+    if contains_path_like_pattern(value) || contains_path_like_pattern(&cleaned) {
+        return "redacted".into();
+    }
+    let mut output = cleaned
+        .chars()
         .take(MAX_DIAGNOSTIC_SUMMARY_BYTES)
         .collect::<String>();
     while output.len() > MAX_DIAGNOSTIC_SUMMARY_BYTES {
