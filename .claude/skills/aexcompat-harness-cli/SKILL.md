@@ -22,7 +22,12 @@ Claude Code ではこのファイルが project skill として読まれる。Cl
   `target\minihost-build\aex_worker.exe` である。そこで見つからなければ exe の
   場所から辿る。別 worktree の harness.exe を呼んでも、cwd がこの checkout なら
   この checkout の worker が使われる。リポジトリの外を cwd にして実行すると、
-  exe 側の checkout に落ちる。cwd はリポジトリルートにしておくのが無難。
+  exe 側の checkout に落ちる。どちらからも見つからなければ、harness をビルドした
+  checkout に落ちる。cwd はリポジトリルートにしておくのが無難。
+- 例外として `--render-request-batch` と `--render-experimental-*request*` 系だけは、
+  `AEXCOMPAT_REPOSITORY_ROOT` に既存ディレクトリの絶対パスがあればそれを最優先する。
+- 成功時の stdout の JSON にも、出力ファイルなど手元の絶対パスが入る。issue や
+  PR に貼るときはパスを伏せる (stderr や §6 の診断出力も同じ)。
 
 ## 2. コマンド書式は contract を読む
 
@@ -59,38 +64,44 @@ contract から読み取りにくい点:
 `minihost\src` が `aex_worker.exe` より新しい場合、dispatch は**拒否されない**。
 #729 以降、これは記録だけになっている。render の JSON の
 `worker_diagnostics.worker_freshness_warning` に理由が入り、そのまま render は
-続いて `passed: true` にもなりうる。理由は `source_newer_than_worker` のほか、
-`worker_revision_mismatch` (worker のビルド元 commit が今の checkout と違う)、
-`worker_provenance_unavailable` / `worker_provenance_indeterminate`、
-`metadata_unavailable` がある。worker が最新ならこのキーは出ない。
+続いて `passed: true` にもなりうる。checkout の中で出る理由は
+`source_newer_than_worker` (`minihost\src` の最新 mtime が worker より新しい) と
+`metadata_unavailable` (mtime を読めなかった) の 2 つ。`minihost\src` が無い
+配布ツリーでは、worker と broker に埋め込まれたビルド元 revision を比べ、
+`worker_revision_mismatch` / `worker_provenance_unavailable` /
+`worker_provenance_indeterminate` が出る。
 
 この警告が出ている結果は、古い worker の挙動を測っている可能性がある。比較や
 回帰の判断に使う前に `tools\build-native.ps1` で worker を作り直し、警告が消えた
-状態で取り直す。worker を作り直した後は、broker 経由の dispatch に頼る前に
-broker の統合テストを流す (`CLAUDE.md` の規則)。
+状態で取り直す。ただし**警告が出ないことは worker が最新である証明ではない**。
+見ているのは `minihost\src` の mtime だけで、worker に入る他のソース
+(`instruments\common` など) や `minihost\CMakeLists.txt` の変更は拾わない。
+native 側を触ったら警告の有無に関係なく作り直す。worker を作り直した後は、
+broker 経由の dispatch に頼る前に broker の統合テストを流す (`CLAUDE.md` の規則)。
 
 ## 4. ステージング失敗の切り分け
 
 harness は worker を一時ディレクトリ (`std::env::temp_dir()`、Windows では
-`TMP`、無ければ `TEMP`) の下にコピーしてから起動する。render も最初にパラメータを
+`TMP`、`TEMP`、`USERPROFILE` の順に見る) の下にコピーしてから起動する。render も最初にパラメータを
 調べるのでここを通る。ここが失敗したときの見え方はコマンドで違う。
 
 | コマンド | stderr |
 |---|---|
-| `--inspect-experimental`、`--render-experimental-session` | `{"classification":"inspection_error","failure_stage":"parameter_inspection","message":"redacted"}` のみ。原因文に `:` が含まれるだけで全体が伏せられる (#1964)。`AEXCOMPAT_LOG=debug` でも原因は出ない |
+| `--inspect-experimental`、`--render-experimental-session` | `{"classification":"inspection_error","failure_stage":"parameter_inspection","message":"redacted"}` のみ。原因文に `:` `\` `/` のどれかが含まれると全体が伏せられ、ステージングの原因文には必ず `:` が入る (#1964)。`AEXCOMPAT_LOG=debug` でも原因は出ない |
 | `--render-experimental-session-param` | `trusted worker staging failed: <原因>` の生メッセージ |
+| `--render-experimental` など他の render 系の一部 | `... session open failed: trusted worker staging failed: <原因>` の形で生メッセージ |
 
 `redacted` しか出ないときは、同じ AEX で `--render-experimental-session-param` を
 1 回実行して stderr を見る。slot と value は何でもよい。原因が出るのは slot の
 検証より前で、ステージングが通った場合は `parameter slot N was not discovered`
 などで止まるだけである。
 
-原因文の例:
+原因文の OS エラー部分は Windows の表示言語で出るので、`(os error N)` の番号で判断する:
 
-- `open content root: access denied (os error 5)`: 下記のサンドボックスを疑う
-- `指定されたファイルが見つかりません。 (os error 2)` (英語環境では
-  `The system cannot find the file specified.`): `TMP`/`TEMP` が存在しない
-  ディレクトリを指している
+- `open content root: ... (os error 5)` (日本語環境では `アクセスが拒否されました。`):
+  下記のサンドボックスを疑う
+- `... (os error 2)` (日本語環境では `指定されたファイルが見つかりません。`):
+  `TMP`/`TEMP` が存在しないディレクトリを指している
 
 `open content root` で os error 5 が出て、同じシェルから PowerShell や Python では
 `%TEMP%` にディレクトリを作れる場合、実行ファイル単位で `%TEMP%` への書き込みを
@@ -114,11 +125,16 @@ $env:TEMP = $env:TMP
 broker\target\release\aexcompat-harness.exe --headless --compare-images <before.png> <after.png>
 ```
 
-exit 0 は完全一致、2 は不一致。どちらも stdout に JSON が出て、`status`
+**比較は両方を 8bit RGBA に落としてから行う。** `argb16` / `argb32f` の結果を
+PNG 同士で比べると、8bit 未満の差は見えない (副ファイル `output_raw` は比較
+されない)。深い形式の差を見るときは `output_raw` のバイト列か、JSON の
+`output_sha256` を比べる。
+
+exit 0 は 8bit での一致、2 は不一致。どちらも stdout に JSON が出て、`status`
 (`pixel_exact` / `pixel_difference`)、`differing_pixels`、`max_channel_error`、
 `mean_absolute_error` が入る。差の位置 (bbox) は出ないので、位置が要るときは
-2 枚の PNG を自分で読んで比べる。寸法が違う 2 枚は `Image size mismatch` で
-exit 1 になる (不一致の 2 とは区別される)。
+2 枚の PNG を自分で読んで比べる。寸法が違う 2 枚や読めない画像は exit 1
+(`Image size mismatch` など) になり、不一致の 2 とは区別される。
 
 before と after は別の出力名にする (§2 の上書き不可)。worker を作り直して比べる
 場合は、§3 の警告が両方とも出ていないことを確認してから比べる。
@@ -131,4 +147,4 @@ before と after は別の出力名にする (§2 の上書き不可)。worker �
 | `AEXCOMPAT_EXTENDED_DIAG` | 設定すると worker の stderr 末尾 (最大 64 KiB、ホストコールバックのトレースを含む) を診断の `stderr_tail` に入れる。セレクタ内で失敗したプラグインの調査向け。出力が大きくなる |
 | `AEXCOMPAT_FRAME_DEADLINE_MS` | 対話 render の 1 フレームの締め切り (ミリ秒)。不正な値は exit 64 |
 
-これらの出力には手元のパスが含まれうる。issue や PR に貼るときはパスを伏せる。
+これらの出力には手元のパスが含まれうる (§1)。
