@@ -779,7 +779,7 @@ pub(super) fn run() -> eframe::Result {
         ) {
             Ok((parameters, _diagnostics)) => parameters,
             Err(error) => {
-                eprintln!("parameter animation inspection failed: {error}");
+                eprintln!("{}", cli_inspection_failure_document(&error.to_string()));
                 std::process::exit(1);
             }
         };
@@ -902,7 +902,7 @@ pub(super) fn run() -> eframe::Result {
             ) {
                 Ok((parameters, _)) => parameters,
                 Err(error) => {
-                    eprintln!("GPU parameter inspection failed: {error}");
+                    eprintln!("{}", cli_inspection_failure_document(&error.to_string()));
                     std::process::exit(1);
                 }
             }
@@ -1213,7 +1213,7 @@ pub(super) fn run() -> eframe::Result {
             ) {
                 Ok((parameters, _diagnostics)) => parameters,
                 Err(error) => {
-                    eprintln!("{error}");
+                    eprintln!("{}", cli_inspection_failure_document(&error.to_string()));
                     std::process::exit(1);
                 }
             }
@@ -1354,10 +1354,7 @@ pub(super) fn run() -> eframe::Result {
             ) {
                 Ok(inspected) => inspected,
                 Err(error) => {
-                    eprintln!(
-                        "automatic render-path selection needs a successful parameter \
-                         inspection: {error}"
-                    );
+                    eprintln!("{}", cli_inspection_failure_document(&error.to_string()));
                     std::process::exit(1);
                 }
             }
@@ -1370,10 +1367,7 @@ pub(super) fn run() -> eframe::Result {
             ) {
                 Ok(inspected) => inspected,
                 Err(error) => {
-                    eprintln!(
-                        "automatic render-path selection needs a successful parameter \
-                         inspection: {error}"
-                    );
+                    eprintln!("{}", cli_inspection_failure_document(&error.to_string()));
                     std::process::exit(1);
                 }
             }
@@ -1954,7 +1948,7 @@ pub(super) fn run() -> eframe::Result {
         match inspect_experimental_with_dependency_roots(&repository, plugin, &hash, roots) {
             Ok(report) => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
             Err(error) => {
-                eprintln!("{error}");
+                eprintln!("{}", cli_inspection_failure_document(&error.to_string()));
                 std::process::exit(1);
             }
         }
@@ -2230,7 +2224,7 @@ pub(super) fn run() -> eframe::Result {
         ) {
             Ok(parameters) => parameters,
             Err(error) => {
-                eprintln!("{error}");
+                eprintln!("{}", cli_inspection_failure_document(&error.to_string()));
                 std::process::exit(1);
             }
         };
@@ -2270,7 +2264,7 @@ pub(super) fn run() -> eframe::Result {
         let mut parameters =
             aexcompat_broker::image_render::inspect_experimental(&repository, plugin, &hash)
                 .unwrap_or_else(|error| {
-                    eprintln!("{error}");
+                    eprintln!("{}", cli_inspection_failure_document(&error.to_string()));
                     std::process::exit(1);
                 });
         if let Err(error) = apply_typed_assignments(&mut parameters, &document, Some(request_path))

@@ -3225,6 +3225,55 @@ fn cli_inspection_failure_document_preserves_diagnostics_and_redacts_paths() {
 
     let path = cli_inspection_failure_document(r#"could not open C:\private\bad.aex"#);
     assert_eq!(path["message"], "redacted");
+
+    let stage_error = cli_inspection_failure_document(
+        "trusted worker staging failed: open content root: access denied (os error 5)",
+    );
+    assert_eq!(stage_error["classification"], "inspection_error");
+    assert_eq!(stage_error["failure_stage"], "parameter_inspection");
+    assert_eq!(
+        stage_error["message"],
+        "trusted worker staging failed: open content root: access denied (os error 5)"
+    );
+
+    let localized_stage_error = cli_inspection_failure_document(
+        "trusted worker staging failed: 指定されたファイルが見つかりません。 (os error 2)",
+    );
+    assert_eq!(
+        localized_stage_error["message"],
+        "trusted worker staging failed: 指定されたファイルが見つかりません。 (os error 2)"
+    );
+
+    let numeric_code = cli_inspection_failure_document("smart render failed: frame_error:14");
+    assert_eq!(
+        numeric_code["message"],
+        "smart render failed: frame_error:14"
+    );
+
+    let signed_code = cli_inspection_failure_document("smart render failed: frame_error:-5");
+    assert_eq!(
+        signed_code["message"],
+        "smart render failed: frame_error:-5"
+    );
+
+    for sensitive in [
+        "could not open /Users/alice/bad.aex",
+        "could not open C:bad.aex",
+        "drive C: unavailable",
+        "could not open secret.aex:Zone.Identifier",
+        "file:secret.aex",
+        "file:\nsecret.aex",
+        "secret.aex:\tZone.Identifier",
+        "C\x00: unavailable",
+        "could not open C\x07:\nbad.aex",
+        r#"could not open \\server\share\bad.aex"#,
+    ] {
+        let doc = cli_inspection_failure_document(sensitive);
+        assert_eq!(
+            doc["message"], "redacted",
+            "expected path-like message to be redacted: {sensitive}"
+        );
+    }
 }
 
 #[test]
