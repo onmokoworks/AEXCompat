@@ -22,12 +22,23 @@ mod macos_worker_controller;
 #[cfg(any(target_os = "macos", test))]
 mod process_group_cleanup;
 
+#[cfg(any(windows, target_os = "macos"))]
+mod skia_ui;
+
 // Both platforms share the GUI; worker_backend selects the native transport.
 #[cfg(any(windows, target_os = "macos"))]
 mod windows;
 
 #[cfg(windows)]
 fn main() -> eframe::Result {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.len() == 2 && args[1] == "--skia-ui" {
+        if let Err(error) = skia_ui::app::run_skia_ui() {
+            eprintln!("skia_ui_error: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     windows::run()
 }
 
@@ -35,6 +46,13 @@ fn main() -> eframe::Result {
 fn main() -> eframe::Result<()> {
     let mut args = std::env::args().collect::<Vec<_>>();
     args.retain(|argument| argument != "--headless");
+    if args.len() == 2 && args[1] == "--skia-ui" {
+        if let Err(error) = skia_ui::app::run_skia_ui() {
+            eprintln!("skia_ui_error: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args
         .get(1)
         .is_some_and(|argument| argument == "--describe-aex")
