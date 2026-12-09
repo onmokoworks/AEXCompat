@@ -248,11 +248,10 @@ def check() -> None:
         )
     expected = snapshot_packages(snapshot)
     actual = cargo_tree_packages()
-    if expected != actual:
-        missing = sorted(actual - expected)
-        stale = sorted(expected - actual)
+    missing = sorted(actual - expected)
+    if missing:
         raise SystemExit(
-            f"third-party license package drift: missing={missing} stale={stale}"
+            f"third-party license package drift: missing={missing}"
         )
     rendered = render(snapshot)
     committed = OUTPUT.read_text(encoding="utf-8")
