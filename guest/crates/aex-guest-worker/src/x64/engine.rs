@@ -3095,7 +3095,9 @@ fn default_timeout_microseconds() -> Result<u64, GuestError> {
 
 fn default_execution_limits() -> Result<(u64, usize), GuestError> {
     match std::env::var("AEXCOMPAT_INSTRUCTION_BUDGET") {
-        Err(std::env::VarError::NotPresent) => Ok((default_timeout_microseconds()?, MAX_INSTRUCTIONS)),
+        Err(std::env::VarError::NotPresent) => {
+            Ok((default_timeout_microseconds()?, MAX_INSTRUCTIONS))
+        }
         Ok(value) => match value.parse::<usize>() {
             Ok(count) if count > 0 && count <= 2_000_000_000 => Ok((0, count)),
             _ => Err(GuestError::Callback(
